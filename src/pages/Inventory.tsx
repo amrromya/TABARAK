@@ -305,7 +305,10 @@ export function Inventory({
   return (
     <div className="page">
       <div className="page-head">
-        <h1>{t("inventoryTitle")}</h1>
+        <div className="page-head-main">
+          <h1>{t("inventoryTitle")}</h1>
+          <p className="page-sub">{t("pageSubInventory")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"
@@ -355,7 +358,7 @@ export function Inventory({
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={10} className="empty">{t("loading")}</td>
+                <td colSpan={10} className="empty empty-loading">{t("loading")}</td>
               </tr>
             )}
             {!loading && products.length === 0 && (

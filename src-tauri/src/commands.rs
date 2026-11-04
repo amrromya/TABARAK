@@ -5943,67 +5943,6 @@ pub fn open_html_in_browser(html_content: String, filename: String) -> Result<()
     }
 }
 
-#[tauri::command]
-pub fn print_html_in_app(
-    _app: tauri::AppHandle,
-    html_content: String,
-    _title: String,
-) -> Result<(), String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-
-    let mut html = html_content;
-    if !html.contains("window.print()") {
-        let script = r#"<script>
-        window.onload = function() {
-            setTimeout(function() { window.print(); }, 400);
-            setTimeout(function() { window.close(); }, 2000);
-        };
-        </script>"#;
-        html = html.replace("</body>", &format!("{}\n</body>", script));
-    }
-
-    let temp_dir = std::env::temp_dir();
-    let file_path = temp_dir.join(format!("tabarak_print_{}.html", stamp));
-    std::fs::write(&file_path, &html).map_err(|e| e.to_string())?;
-    let path_str = file_path.to_string_lossy().to_string();
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let edge_paths = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        ];
-
-        let browser = edge_paths.iter().find(|p| std::path::Path::new(p).exists());
-
-        if let Some(exe) = browser {
-            std::process::Command::new(exe)
-                .args(["--app", &path_str])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| format!("Failed to open for printing: {}", e))?;
-        } else {
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", &path_str])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| format!("Failed to open for printing: {}", e))?;
-        }
-
-        return Ok(());
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("print_html_in_app is only supported on Windows".into())
-    }
-}
 
 
 // =============== الطابعات ===============
@@ -6014,22 +5953,87 @@ pub fn list_printers() -> Result<Vec<String>, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"])
+        // نكتب الأسماء في ملف UTF-8 بدل الاعتماد على ترميز وحدة التحكم،
+        // حتى لا تتحطم أسماء الطابعات العربية (تظهر ????) في ويندوز العربي.
+        let tmp = std::env::temp_dir().join(format!("tabarak_printers_{}.txt", uuid::Uuid::new_v4()));
+        let tmp_esc = tmp.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "$names = @()\n\
+             try {{ $names = @(Get-Printer | Select-Object -ExpandProperty Name) }} catch {{ }}\n\
+             if ($names.Count -eq 0) {{ try {{ $names = @(Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name) }} catch {{ }} }}\n\
+             try {{ [System.IO.File]::WriteAllLines('{tmp_esc}', [string[]]$names, (New-Object System.Text.UTF8Encoding($false))) }} catch {{ }}",
+            tmp_esc = tmp_esc
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps_script])
             .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let printers: Vec<String> = stdout
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect();
+            .output();
+        let mut printers: Vec<String> = Vec::new();
+        if let Ok(content) = std::fs::read_to_string(&tmp) {
+            for line in content.lines() {
+                let name = line.trim().to_string();
+                if !name.is_empty() && !printers.contains(&name) {
+                    printers.push(name);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
         Ok(printers)
     }
     #[cfg(not(target_os = "windows"))]
     {
         Ok(vec![])
+    }
+}
+
+/// هل الطابعة افتراضية (تحوّل الطباعة إلى حفظ ملف مثل PDF/XPS)؟
+/// هذه الطابعات لا تطبع ورقاً وتفتح نافذة حفظ، لذلك نمنع استخدامها في الطباعة المباشرة.
+pub fn is_virtual_printer(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() {
+        return false;
+    }
+    n.contains("pdf")
+        || n.contains("xps")
+        || n.contains("onenote")
+        || n.contains("fax")
+        || n.contains("anydesk")
+        || n.contains("teamviewer")
+        || n.contains("remote desktop")
+        || n.contains("microsoft print")
+        || n.contains("microsoft xps")
+}
+
+/// اسم الطابعة الافتراضية في ويندوز.
+#[tauri::command]
+pub fn get_default_printer() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let tmp = std::env::temp_dir().join(format!("tabarak_default_printer_{}.txt", uuid::Uuid::new_v4()));
+        let tmp_esc = tmp.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "$p = ''\n\
+             try {{ $p = (Get-CimInstance Win32_Printer | Where-Object {{ $_.Default }} | Select-Object -First 1 -ExpandProperty Name) }} catch {{ }}\n\
+             if (-not $p) {{ $p = '' }}\n\
+             try {{ [System.IO.File]::WriteAllLines('{tmp_esc}', [string[]]@($p), (New-Object System.Text.UTF8Encoding($false))) }} catch {{ }}",
+            tmp_esc = tmp_esc
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let mut name = String::new();
+        if let Ok(content) = std::fs::read_to_string(&tmp) {
+            name = content.trim().to_string();
+        }
+        let _ = std::fs::remove_file(&tmp);
+        Ok(name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Only supported on Windows".into())
     }
 }
 
@@ -6146,7 +6150,6 @@ pub fn print_sale_receipt(
         let printer_name_esc = printer_name.replace('\'', "''");
         let doc_type_esc = doc_type.replace('\'', "''");
         let is_58mm = printer_width == "58mm";
-        let width_px = if is_58mm { 300 } else { 400 };
         let font_size = t_font_size;
         let title_size = if is_58mm { 11 } else { 12 };
         let ps_script = format!(
@@ -6160,10 +6163,12 @@ pub fn print_sale_receipt(
              if ('{printer_name_esc}') {{ try {{ $doc.PrinterSettings.PrinterName = '{printer_name_esc}' }} catch {{}} }}\n\
              $doc.Add_PrintPage({{ param($sender, $e)\n\
                $g = $e.Graphics\n\
-               $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit\n\
-               $y = 10\n\
-               $cx = {width_px} / 2\n\
-               $right = {width_px} - 10\n\
+                $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit\n\
+                $pw = $e.PageBounds.Width\n\
+                $y = 10\n\
+                $cx = [float]($pw / 2)\n\
+                $right = [float]($pw - 10)\n\
+                $left = [float]10\n\
                $font = New-Object System.Drawing.Font('Courier New', {font_size})\n\
                $boldFont = New-Object System.Drawing.Font('Courier New', {font_size}, [System.Drawing.FontStyle]::Bold)\n\
                $titleFont = New-Object System.Drawing.Font('Courier New', {title_size}, [System.Drawing.FontStyle]::Bold)\n\
@@ -6180,8 +6185,8 @@ pub fn print_sale_receipt(
                $alignEnum = [System.Drawing.StringAlignment]::Center\n\
                if ($alignVal -eq 'right') {{ $alignEnum = [System.Drawing.StringAlignment]::Far }}\n\
                if ($alignVal -eq 'left') {{ $alignEnum = [System.Drawing.StringAlignment]::Near }}\n\
-               $center = New-Object System.Drawing.StringFormat {{ Alignment = $alignEnum }}\n\
-               $right2 = New-Object System.Drawing.StringFormat {{ Alignment = [System.Drawing.StringAlignment]::Far }}\n\
+                $center = New-Object System.Drawing.StringFormat {{ Alignment = $alignEnum, FormatFlags = [System.Drawing.StringFormatFlags]::DirectionRightToLeft }}\n\
+                $right2 = New-Object System.Drawing.StringFormat {{ Alignment = [System.Drawing.StringAlignment]::Near, FormatFlags = [System.Drawing.StringFormatFlags]::DirectionRightToLeft }}\n\
                $pen = New-Object System.Drawing.Pen($brush, 1)\n\
                $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash\n\
                \n\
@@ -6191,26 +6196,26 @@ pub fn print_sale_receipt(
                if ('{address_esc}') {{ $g.DrawString('{address_esc}', $smallFont, $brush, $cx, $y, $center); $y += 16 }}\n\
                $g.DrawLine($pen, 10, $y, $right, $y); $y += 6\n\
                $g.DrawString('{doc_type_esc}', $boldFont, $brush, $cx, $y, $center); $y += 18\n\
-               $g.DrawString('#{invoice_esc}', $boldFont, $brush, $right, $y, $right2); $y += 18\n\
-               if ({t_show_date_ps}) {{ $g.DrawString('Date: {date_esc}', $font, $brush, $right, $y, $right2); $y += 16 }}\n\
-               if ({t_show_customer_ps}) {{ $g.DrawString('Customer: {customer_esc}', $font, $brush, $right, $y, $right2); $y += 16 }}\n\
-               if ({t_show_payment_ps}) {{ $g.DrawString('Payment: {payment_esc}', $font, $brush, $right, $y, $right2); $y += 16 }}\n\
-               if ('{employee_esc}' -and {t_show_employee_ps}) {{ $g.DrawString('Employee: {employee_esc}', $font, $brush, $right, $y, $right2); $y += 16 }}\n\
+               $g.DrawString('#{invoice_esc}', $boldFont, $brush, $left, $y, $right2); $y += 18\n\
+               if ({t_show_date_ps}) {{ $g.DrawString('Date: {date_esc}', $font, $brush, $left, $y, $right2); $y += 16 }}\n\
+               if ({t_show_customer_ps}) {{ $g.DrawString('Customer: {customer_esc}', $font, $brush, $left, $y, $right2); $y += 16 }}\n\
+               if ({t_show_payment_ps}) {{ $g.DrawString('Payment: {payment_esc}', $font, $brush, $left, $y, $right2); $y += 16 }}\n\
+               if ('{employee_esc}' -and {t_show_employee_ps}) {{ $g.DrawString('Employee: {employee_esc}', $font, $brush, $left, $y, $right2); $y += 16 }}\n\
                $g.DrawLine($pen, 10, $y, $right, $y); $y += 6\n\
                \n\
                foreach ($item in $items) {{\n\
                  $name = $item.name\n\
                  if ($name.Length -gt 20) {{ $name = $name.Substring(0, 18) + '..' }}\n\
                  $line = $name + ' ' + $item.qty + ' x ' + $item.price + ' = ' + $item.total\n\
-                 $g.DrawString($line, $font, $brush, $right, $y, $right2)\n\
+                 $g.DrawString($line, $font, $brush, $left, $y, $right2)\n\
                  $y += 16\n\
                }}\n\
                \n\
                $g.DrawLine($pen, 10, $y, $right, $y); $y += 6\n\
-               $g.DrawString('Total: ' + [math]::Round({total}, 2).ToString('F2'), $font, $brush, $right, $y, $right2); $y += 16\n\
-               $g.DrawString('Discount: ' + [math]::Round({discount}, 2).ToString('F2'), $font, $brush, $right, $y, $right2); $y += 16\n\
-               if ({additional} -gt 0) {{ $g.DrawString('Additional: ' + [math]::Round({additional}, 2).ToString('F2'), $font, $brush, $right, $y, $right2); $y += 16 }}\n\
-               $g.DrawString('NET: ' + [math]::Round({net_total}, 2).ToString('F2') + ' {currency_esc}', $boldFont, $brush, $right, $y, $right2); $y += 20\n\
+               $g.DrawString('Total: ' + [math]::Round({total}, 2).ToString('F2'), $font, $brush, $left, $y, $right2); $y += 16\n\
+               $g.DrawString('Discount: ' + [math]::Round({discount}, 2).ToString('F2'), $font, $brush, $left, $y, $right2); $y += 16\n\
+               if ({additional} -gt 0) {{ $g.DrawString('Additional: ' + [math]::Round({additional}, 2).ToString('F2'), $font, $brush, $left, $y, $right2); $y += 16 }}\n\
+               $g.DrawString('NET: ' + [math]::Round({net_total}, 2).ToString('F2') + ' {currency_esc}', $boldFont, $brush, $left, $y, $right2); $y += 20\n\
                \n\
                $g.DrawLine($pen, 10, $y, $right, $y); $y += 6\n\
                if ('{footer_esc}') {{ $g.DrawString('{footer_esc}', $smallFont, $brush, $cx, $y, $center); $y += 16 }}\n\
@@ -6232,7 +6237,6 @@ pub fn print_sale_receipt(
             items_esc = items_esc,
             printer_name_esc = printer_name_esc,
             doc_type_esc = doc_type_esc,
-            width_px = width_px,
             font_size = font_size,
             title_size = title_size,
             total = total,
@@ -6341,12 +6345,29 @@ pub fn print_barcode_label(
                  $g.DrawString(\"{name_esc}\", $nameFont, $brush, $cx, $y, $fmt)\n\
                  $y += 20\n\
                }}\n\
-               $img = [System.Drawing.Image]::FromFile(\"{img_path_esc}\")\n\
-               $iw = $pw - 16\n\
-               $ih = [int]([float]$iw * [float]$img.Height / [float]$img.Width)\n\
-               $g.DrawImage($img, [float](($pw - $iw) / 2), $y, [float]$iw, [float]$ih)\n\
-               $img.Dispose()\n\
-               $y += $ih + 4\n\
+                $mm = [float]3.937\n\
+                $labelW = [float]({width_mm} * $mm)\n\
+                $labelH = [float]({height_mm} * $mm)\n\
+                $maxW = $pw - 16\n\
+                if ($labelW -gt $maxW) {{ $labelW = $maxW }}\n\
+                $used = [float]12\n\
+                if ({show_store_i32} -eq 1) {{ $used += 16 }}\n\
+                if ({show_name_i32} -eq 1) {{ $used += 20 }}\n\
+                if ({show_bc_i32} -eq 1) {{ $used += 14 }}\n\
+                if ({show_price_i32} -eq 1) {{ $used += 16 }}\n\
+                $maxImgH = $labelH - $used\n\
+                if ($maxImgH -lt [float]30) {{ $maxImgH = [float]30 }}\n\
+                $img = [System.Drawing.Image]::FromFile(\"{img_path_esc}\")\n\
+                $iw = $labelW\n\
+                $ih = [float]$iw * [float]$img.Height / [float]$img.Width\n\
+                if ($ih -gt $maxImgH) {{\n\
+                  $ih = $maxImgH\n\
+                  $iw = $ih * [float]$img.Width / [float]$img.Height\n\
+                  if ($iw -gt $labelW) {{ $iw = $labelW }}\n\
+                }}\n\
+                $g.DrawImage($img, [float](($pw - $iw) / 2), $y, [float]$iw, [float]$ih)\n\
+                $img.Dispose()\n\
+                $y += $ih + 4\n\
                if ({show_bc_i32} -eq 1) {{\n\
                  $g.DrawString(\"{bc_esc}\", $bcFont, $brush, $cx, $y, $fmt)\n\
                  $y += 14\n\
@@ -6373,6 +6394,8 @@ pub fn print_barcode_label(
             show_bc_i32 = show_bc_i32,
             show_store_i32 = show_store_i32,
             price = price,
+            width_mm = width_mm,
+            height_mm = height_mm,
         );
         let output = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &ps_script])
@@ -6488,7 +6511,7 @@ pub async fn export_pdf_direct(html_content: String, title: String, save_path: S
 
         let output = tokio::task::spawn_blocking(move || {
             std::process::Command::new(&edge)
-                .args(["--headless", "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer", &pdf_arg, &html_url])
+                .args(["--headless", "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer", "--no-pdf-header-footer", &pdf_arg, &html_url])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
         }).await.map_err(|e| e.to_string())?
@@ -6521,6 +6544,19 @@ pub async fn print_html_direct(html_content: String, printer_name: String, copie
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+        // حدد الطابعة المستهدفة أولاً ورفض الطابعات الافتراضية (PDF/XPS):
+        // الطباعة عليها تفتح نافذة "حفظ" بدلاً من الطباعة على الورق.
+        let mut target_printer = printer_name.trim().to_string();
+        if target_printer.is_empty() {
+            target_printer = get_default_printer().unwrap_or_default();
+        }
+        if is_virtual_printer(&target_printer) {
+            return Err(format!(
+                "الطابعة الحالية \"{}\" طابعة افتراضية تحفظ الطباعة كملف ولا تطبع ورقاً. اختر طابعة حقيقية من القائمة، أو استخدم زر 📄 تصدير PDF.",
+                target_printer
+            ));
+        }
+
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -6535,17 +6571,36 @@ pub async fn print_html_direct(html_content: String, printer_name: String, copie
         let html_url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
         let pdf_arg = format!("--print-to-pdf={}", pdf_path.to_string_lossy());
 
+        // ملف تعريف دائم يسرّع توليد PDF في المطبوعات المتتالية (≈1.9ث → 0.9ث)،
+        // وإن فشل لأي سبب (ملف مقفل مثلاً) نعيد المحاولة بدونه.
+        let profile_arg = format!("--user-data-dir={}", temp_dir.join("tabarak_edge_profile").to_string_lossy());
+
         let edge2 = edge.clone();
         let pdf_arg2 = pdf_arg.clone();
         let html_url2 = html_url.clone();
+        let profile2 = profile_arg.clone();
 
-        let output = tokio::task::spawn_blocking(move || {
+        let mut output = tokio::task::spawn_blocking(move || {
             std::process::Command::new(&edge2)
-                .args(["--headless", "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer", &pdf_arg2, &html_url2])
+                .args(["--headless", "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer", "--no-pdf-header-footer", &profile2, &pdf_arg2, &html_url2])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
         }).await.map_err(|e| e.to_string())?
           .map_err(|e| format!("Failed to run Edge: {}", e))?;
+
+        if !output.status.success() {
+            let _ = std::fs::remove_file(&pdf_path);
+            let edge3 = edge.clone();
+            let pdf_arg3 = pdf_arg.clone();
+            let html_url3 = html_url.clone();
+            output = tokio::task::spawn_blocking(move || {
+                std::process::Command::new(&edge3)
+                    .args(["--headless", "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer", "--no-pdf-header-footer", &pdf_arg3, &html_url3])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+            }).await.map_err(|e| e.to_string())?
+              .map_err(|e| format!("Failed to run Edge: {}", e))?;
+        }
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -6558,40 +6613,51 @@ pub async fn print_html_direct(html_content: String, printer_name: String, copie
             return Err("PDF file was not created".into());
         }
 
-        let pdf_str = pdf_path.to_string_lossy().replace('\\', "\\\\");
-        let printer_name_esc = printer_name.replace('\'', "''");
+        let pdf_str = pdf_path.to_string_lossy();
+        let ps_path = temp_dir.join(format!("tabarak_print_{}.ps1", stamp));
 
-        for _ in 0..copies {
-            let ps_script = if printer_name.trim().is_empty() {
-                format!(
-                    "Start-Process -FilePath '{}' -Verb Print -Wait -WindowStyle Hidden",
-                    pdf_str
-                )
-            } else {
-                format!(
-                    "Start-Process -FilePath '{}' -Verb PrintTo -ArgumentList '{}' -Wait -WindowStyle Hidden",
-                    pdf_str, printer_name_esc
-                )
-            };
+        // طباعة مباشرة: تحويل PDF إلى صور ثم طباعتها بـ GDI على الطابعة المحددة.
+        // (المسار القديم Start-Process -Verb PrintTo -Wait كان يعلق لعشرات الثواني لأن
+        // معالج PDF لا يغلق نفسه، وقد لا يملك بعض الأنظمة أمر PrintTo أصلاً.)
+        let ps_script = include_str!("print_raster.ps1")
+            .replace("%PDF_PATH%", &pdf_str.replace('\'', "''"))
+            .replace("%PRINTER%", &target_printer.replace('\'', "''"))
+            .replace("%COPIES%", &copies.max(1).to_string());
+        std::fs::write(&ps_path, ps_script).map_err(|e| e.to_string())?;
 
-            let print_output = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", &ps_script])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-            }).await.map_err(|e| e.to_string())?
-              .map_err(|e| format!("PowerShell failed: {}", e))?;
+        let ps_path_str = ps_path.to_string_lossy().to_string();
+        let print_output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps_path_str])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        }).await.map_err(|e| e.to_string())?
+          .map_err(|e| format!("PowerShell failed: {}", e))?;
 
-            if !print_output.status.success() {
-                let stderr = String::from_utf8_lossy(&print_output.stderr);
-                if stderr.contains("does not exist") || stderr.contains("not found") {
-                    let _ = std::fs::remove_file(&pdf_path);
-                    return Err(format!("Print failed: {}", stderr));
+        let _ = std::fs::remove_file(&ps_path);
+        let _ = std::fs::remove_file(&pdf_path);
+
+        if !print_output.status.success() {
+            match print_output.status.code() {
+                Some(2) => {
+                    return Err(format!("الطابعة \"{}\" غير موجودة على هذا الجهاز", target_printer.trim()))
+                }
+                Some(3) => return Err("تعذر قراءة ملف الطباعة (ملف PDF فارغ أو تالف). أعد المحاولة أو صدّر PDF يدوياً.".into()),
+                Some(4) => return Err(format!(
+                    "تعذر فتح الطابعة \"{}\" للطباعة. تأكد من توصيلها وتشغيلها وأنها ليست مشغولة.",
+                    target_printer.trim()
+                )),
+                _ => {
+                    let stderr = String::from_utf8_lossy(&print_output.stderr);
+                    let detail = if stderr.trim().is_empty() {
+                        "خطأ غير معروف أصدره ويندوز"
+                    } else {
+                        stderr.trim()
+                    };
+                    return Err(format!("فشلت الطباعة على الطابعة \"{}\": {}", target_printer.trim(), detail));
                 }
             }
         }
-
-        let _ = std::fs::remove_file(&pdf_path);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]

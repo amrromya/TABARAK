@@ -1,5 +1,6 @@
 import { api } from "../api";
 import { getPrintSettings, generateBarcodeImage, getActiveBarcodeTemplate, getStoreName } from "./directPrint";
+import { resolvePrinter } from "./printSystem";
 
 export interface BarcodePrintSettings {
   barcodePrinter: string;
@@ -47,7 +48,6 @@ export async function printMaintenanceBarcode({
   date: string;
   storeName?: string;
 }) {
-  const ps = getPrintSettings();
   const template = getActiveBarcodeTemplate();
   const svgData = await generateBarcodeImage(barcodeValue);
   const label = `Order: ${orderNo} | ${customerName} | ${deviceType}${deviceModel ? " " + deviceModel : ""}`;
@@ -66,9 +66,9 @@ export async function printMaintenanceBarcode({
       showPrice: true,
       showBarcode: template.showBarcode,
       showStore: template.showStoreName && !!storeName,
-      printerName: ps.barcodePrinter || "",
+      printerName: resolvePrinter("barcode_label"),
     });
-  } catch {
-    // fallback: ignore
+  } catch (e) {
+    throw new Error(`تعذّرت طباعة باركود أمر الصيانة ${orderNo}: ${e}`);
   }
 }

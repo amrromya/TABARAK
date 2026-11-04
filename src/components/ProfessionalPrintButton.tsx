@@ -4,7 +4,7 @@ import {
   PrintMode,
   getDocumentConfig,
   printDocument,
-  generateThermalReceiptHTML,
+  generateStyledReceiptHTML,
   generateA4InvoiceHTML,
   listAvailablePrinters,
   PaperSize,
@@ -298,21 +298,46 @@ export default function ProfessionalPrintButton({
     };
   };
 
-  const generateHTMLForDoc = (): string => {
+  const generateHTMLForDoc = async (): Promise<string> => {
     const cfg = getEffectiveConfig();
     const ps = paperSizeOverride || cfg.paperSize;
     if (ps === "58mm" || ps === "80mm") {
       const td = buildThermalData(docType, data, settings);
-      return generateThermalReceiptHTML(td, ps);
+      return generateStyledReceiptHTML({
+        paper: ps,
+        theme: docType === "sale_return" || docType === "purchase_return" ? "return" : "sale",
+        storeName: td.storeName,
+        phone: td.phone,
+        address: td.address,
+        currency: td.currency,
+        docTitle: td.docTitle,
+        invoiceNo: td.invoiceNo,
+        date: td.date,
+        customerName: td.customerName,
+        paymentMethod: td.paymentMethod,
+        employeeName: td.employeeName,
+        items: (td.items || []).map((i: { name: string; qty: number | string; price: number | string; total: number | string }) => ({
+          name: i.name,
+          quantity: i.qty,
+          price: i.price,
+          total: i.total,
+        })),
+        total: td.subtotal ?? td.total,
+        discount: td.discount,
+        additional: td.additional,
+        netTotal: td.total,
+        footerText: td.footerText,
+        thankYouText: td.thankYouText,
+      });
     }
     const ad = buildA4Data(docType, data, settings);
-    return generateA4InvoiceHTML(ad);
+    return await generateA4InvoiceHTML(ad);
   };
 
   const executePrint = async (mode: PrintMode, customConfig?: Partial<PrintDocumentConfig>) => {
     try {
       onBeforePrint?.();
-      const html = generateHTMLForDoc();
+      const html = await generateHTMLForDoc();
       const mergedCfg = getEffectiveConfig({ ...(customConfig || {}), mode });
       await printDocument(docType, html, mergedCfg);
       onAfterPrint?.();

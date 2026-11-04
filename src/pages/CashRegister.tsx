@@ -113,7 +113,10 @@ export function CashRegister() {
   return (
     <div className="page">
       <div className="page-header">
-        <h2>{t("cashRegister")}</h2>
+        <div className="page-head-main">
+          <h2>{t("cashRegister")}</h2>
+          <p className="page-sub">{t("pageSubCash")}</p>
+        </div>
         <div style={{ display: "flex", gap: 8 }}>
           {!isOpen && (
             <button className="btn primary" onClick={() => setShowOpen(true)}>

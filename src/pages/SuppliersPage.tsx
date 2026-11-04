@@ -3,21 +3,7 @@ import { api } from "../api";
 import { Field, Modal, confirmDialog, fmtDate, money, useToast } from "../components/ui";
 import { t } from "../i18n";
 import type { NewSupplier, Settings, Supplier } from "../types";
-
-const printHtml = (html: string, width: string = "210mm", height: string = "297mm") => {
-  const frame = document.createElement("iframe");
-  frame.style.cssText = "position:fixed;left:-9999px;width:1px;height:1px;border:none";
-  document.body.appendChild(frame);
-  const doc = frame.contentDocument;
-  if (!doc) { document.body.removeChild(frame); return; }
-  doc.open();
-  doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:${width} ${height};margin:10mm} *{margin:0;padding:0;box-sizing:border-box} body{font-family:Arial,sans-serif;font-size:12px;color:#000}</style></head><body>${html}</body></html>`);
-  doc.close();
-  setTimeout(() => {
-    frame.contentWindow?.print();
-    setTimeout(() => document.body.removeChild(frame), 1000);
-  }, 300);
-};
+import { printAppHtml } from "../utils/printSystem";
 
 export function SuppliersPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -171,7 +157,9 @@ export function SuppliersPage() {
       'h2{text-align:center;margin-bottom:4px}' +
       '.meta{text-align:center;color:#666;margin-bottom:16px;font-size:12px}' +
       '</style></head><body>' + content.innerHTML + '</body></html>';
-    printHtml(html);
+    printAppHtml(html, { docType: "supplier_statement" }).catch((e) =>
+      notify(String(e), "error"),
+    );
   };
 
   const titleAccount = t("supplierStatement") + " - " + (selected?.name || "");
@@ -179,7 +167,10 @@ export function SuppliersPage() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>{t("suppliers")}</h1>
+        <div className="page-head-main">
+          <h1>{t("suppliers")}</h1>
+          <p className="page-sub">{t("pageSubSuppliers")}</p>
+        </div>
         <div className="head-actions">
           <input className="search" placeholder={t("searchByNameOrPhone")} value={search} onChange={(e) => setSearch(e.target.value)} />
           <button className="btn primary" onClick={openNew}>+ {t("newSupplier")}</button>
@@ -200,7 +191,7 @@ export function SuppliersPage() {
             </tr>
           </thead>
           <tbody>
-            {loading && <tr><td colSpan={7} className="empty">{t("loading")}</td></tr>}
+            {loading && <tr><td colSpan={7} className="empty empty-loading">{t("loading")}</td></tr>}
             {!loading && filtered.length === 0 && <tr><td colSpan={7} className="empty">{t("noSuppliers")}</td></tr>}
             {filtered.map((s) => (
               <tr key={s.id}>

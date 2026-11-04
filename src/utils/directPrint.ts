@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { Settings } from "../types";
+import { getProfessionalPrintSettings, resolvePrinter } from "./printSystem";
 
 // ===== Print Profile Types =====
 export type PaperSize = "A4" | "A5" | "80mm" | "58mm" | "custom";
@@ -89,8 +89,6 @@ export interface PrintSettings {
   activeBarcodeTemplate: string;
 }
 
-const STORAGE_KEY = "tabarak_print_settings";
-
 const DEFAULT_PROFILES: Record<string, PrintProfile> = {
   sales_invoice: { id: "sales_invoice", name: "فاتورة مبيعات", printer: "", paperSize: "80mm", orientation: "portrait", margins: 10, scale: 100, copies: 1, preview: false, directPrint: true, header: true, footer: true, showHeader: true, showFooter: true },
   purchase_invoice: { id: "purchase_invoice", name: "فاتورة مشتريات", printer: "", paperSize: "80mm", orientation: "portrait", margins: 10, scale: 100, copies: 1, preview: false, directPrint: true, header: true, footer: true, showHeader: true, showFooter: true },
@@ -153,16 +151,58 @@ const DEFAULT_SETTINGS: PrintSettings = {
 
 // ===== Settings Management =====
 
-export function getPrintSettings(): PrintSettings {
+const LEGACY_STORAGE_KEY = "tabarak_print_settings";
+const PRO_STORAGE_KEY = "tabarak_pro_print_settings";
+
+/** قراءة الإيصال من المخزن الموحد (tabarak_pro_print_settings.receipt) */
+function readUnifiedReceipt(): Partial<PrintSettings> | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(PRO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.receipt && typeof parsed.receipt === "object") {
+      return parsed.receipt as Partial<PrintSettings>;
+    }
+  } catch {}
+  return null;
+}
+
+/** كتابة الإيصال داخل المخزن الموحد (يبقى المخزن القديم مرآة للتوافق) */
+function writeUnifiedReceipt(next: PrintSettings) {
+  try {
+    const raw = localStorage.getItem(PRO_STORAGE_KEY);
+    const pro = raw ? JSON.parse(raw) : {};
+    pro.receipt = next;
+    localStorage.setItem(PRO_STORAGE_KEY, JSON.stringify(pro));
+  } catch {}
+}
+
+/** ترحيل الإعدادات القديمة إلى المخزن الموحد عند أول قراءة */
+function migrateLegacyReceipt(legacy: PrintSettings) {
+  if (!readUnifiedReceipt()) writeUnifiedReceipt(legacy);
+}
+
+export function getPrintSettings(): PrintSettings {
+  const unified = readUnifiedReceipt();
+  if (unified) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...unified,
+      barcodeTemplates:
+        unified.barcodeTemplates?.length ? unified.barcodeTemplates : DEFAULT_TEMPLATES,
+    };
+  }
+  try {
+    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
+      const merged: PrintSettings = {
         ...DEFAULT_SETTINGS,
         ...parsed,
         barcodeTemplates: parsed.barcodeTemplates?.length ? parsed.barcodeTemplates : DEFAULT_TEMPLATES,
       };
+      migrateLegacyReceipt(merged);
+      return merged;
     }
   } catch {}
   return DEFAULT_SETTINGS;
@@ -182,7 +222,9 @@ export function getCompanyLogo(): string {
 export function savePrintSettings(settings: Partial<PrintSettings>) {
   const current = getPrintSettings();
   const next = { ...current, ...settings };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  // المرآة القديمة للتوافق + المخزن الموحد كمصدر حقيقة
+  localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(next));
+  writeUnifiedReceipt(next);
   return next;
 }
 
@@ -191,17 +233,31 @@ export function getProfile(profileId: string): PrintProfile {
   return ps.profiles[profileId] || DEFAULT_PROFILES.sales_invoice;
 }
 
-export function saveProfile(profile: PrintProfile) {
-  const ps = getPrintSettings();
-  ps.profiles[profile.id] = profile;
-  savePrintSettings({ profiles: ps.profiles });
-}
-
+/**
+ * المصدر الوحيد لإعدادات الباركود = barcodeConfig في المخزن الموحد
+ * (tabarak_pro_print_settings) — نفس ما يتحريره تبويب "الباركود" في الإعدادات.
+ * القوالب القديمة (barcodeTemplates) صارت للتوافق فقط ولا تُستخدم في الطباعة.
+ */
 export function getActiveBarcodeTemplate(): BarcodeTemplate {
-  const ps = getPrintSettings();
-  return ps.barcodeTemplates.find((t) => t.id === ps.activeBarcodeTemplate) || DEFAULT_TEMPLATES[0];
+  const cfg = getProfessionalPrintSettings().barcodeConfig;
+  return {
+    id: "pro",
+    name: "الإعدادات الاحترافية",
+    widthMm: cfg.widthMm || 38,
+    heightMm: cfg.heightMm || 25,
+    showName: cfg.showName !== false,
+    showPrice: cfg.showPrice !== false,
+    showBarcode: cfg.showBarcode !== false,
+    showStoreName: cfg.showStoreName !== false,
+    showSku: !!cfg.showSku,
+    fontSize: cfg.fontSize || 9,
+    barcodeType: (cfg.barcodeType as BarcodeType) || "CODE128",
+    hGap: typeof cfg.labelGap === "number" ? cfg.labelGap : 2,
+    vGap: typeof cfg.labelGap === "number" ? cfg.labelGap : 2,
+  };
 }
 
+/** @deprecated القوالب القديمة للتوافق فقط — الإعدادات الآن في barcodeConfig */
 export function saveBarcodeTemplate(template: BarcodeTemplate) {
   const ps = getPrintSettings();
   const idx = ps.barcodeTemplates.findIndex((t) => t.id === template.id);
@@ -213,6 +269,7 @@ export function saveBarcodeTemplate(template: BarcodeTemplate) {
   savePrintSettings({ barcodeTemplates: ps.barcodeTemplates });
 }
 
+/** @deprecated القوالب القديمة للتوافق فقط — الإعدادات الآن في barcodeConfig */
 export function deleteBarcodeTemplate(templateId: string) {
   const ps = getPrintSettings();
   ps.barcodeTemplates = ps.barcodeTemplates.filter((t) => t.id !== templateId);
@@ -223,21 +280,6 @@ export function deleteBarcodeTemplate(templateId: string) {
 }
 
 // ===== Printer Helpers =====
-
-function getReceiptPrinter(): string {
-  const ps = getPrintSettings();
-  return ps.invoicePrinter || "";
-}
-
-function getBarcodePrinter(): string {
-  const ps = getPrintSettings();
-  return ps.barcodePrinter || "";
-}
-
-function getPrinterForProfile(profileId: string): string {
-  const profile = getProfile(profileId);
-  return profile.printer || getPrintSettings().defaultPrinter || "";
-}
 
 export function getReceiptWidth(): "58mm" | "80mm" {
   const ps = getPrintSettings();
@@ -272,7 +314,7 @@ export async function testPrint(printerName: string, paperSize: string): Promise
 // ===== Core Print Functions =====
 
 export async function printTurnNumber(number: number, storeName: string, createdAt: string) {
-  const printer = getPrinterForProfile("customer_receipt");
+  const printer = resolvePrinter("customer_receipt");
   await api.printTurnNumber(number, storeName, createdAt, printer);
 }
 
@@ -298,7 +340,7 @@ export async function printSaleReceipt(params: {
     thankYouText: ps.receiptThankYouText || "شكراً لاختياركم!",
     headerAlign: ps.receiptHeaderAlign || "center",
   });
-  const printerName = overridePrinter || (params.profileId ? getPrinterForProfile(profileId) : getReceiptPrinter());
+  const printerName = overridePrinter || resolvePrinter(profileId);
   const docType = params.docType || (profileId === "return_invoice" ? "RETURN" : profileId === "purchase_invoice" ? "PURCHASE" : "SALE INVOICE");
 
   for (let i = 0; i < (profile.copies || 1); i++) {
@@ -318,7 +360,7 @@ export async function printBarcodeLabel(params: {
   price: number; storeName: string; quantity: number;
 }) {
   const template = getActiveBarcodeTemplate();
-  const printerName = getBarcodePrinter();
+  const printerName = resolvePrinter("barcode_label");
   const qty = Math.max(params.quantity, 1);
 
   await api.printBarcodeLabel({
@@ -334,52 +376,11 @@ export async function printBarcodeLabel(params: {
   });
 }
 
-// ===== Sale Receipt (thermal/A4) =====
-
-export async function printSale(sale: {
-  invoice_no: string; date: string; customer_name: string | null;
-  payment_method: string; employee_name: string | null;
-  items: { product_name: string; item_name?: string | null; quantity: number; sell_price: number; total: number }[];
-  total: number; discount: number; additional: number; net_total: number;
-  doc_type?: string;
-}, settings: Settings, profileId?: string, overridePrinter?: string) {
-  const ps = getPrintSettings();
-  const items = sale.items
-    .filter((it) => !(it.sell_price === 0 && !it.item_name))
-    .map((it) => ({
-      name: (it.item_name || it.product_name).substring(0, 20),
-      qty: String(it.quantity),
-      price: it.sell_price.toFixed(2),
-      total: it.total.toFixed(2),
-    }));
-
-  await printSaleReceipt({
-    storeName: settings.store_name || "تبارك",
-    phone: settings.phone || "",
-    address: settings.address || "",
-    invoiceNo: sale.invoice_no,
-    date: sale.date,
-    customerName: sale.customer_name ?? "نقدي",
-    paymentMethod: sale.payment_method,
-    employeeName: sale.employee_name || "",
-    items,
-    total: sale.total,
-    discount: sale.discount,
-    additional: sale.additional || 0,
-    netTotal: sale.net_total,
-    currency: settings.currency || "ج.م",
-    footer: ps.invoiceFooter ? (settings.invoice_footer || "") : "",
-    docType: sale.doc_type || "SALE INVOICE",
-    profileId: profileId || "sales_invoice",
-  }, overridePrinter);
-}
-
 // ===== Barcode generation =====
 
 export async function generateBarcodeImage(value: string, type?: BarcodeType): Promise<string> {
-  const ps = getPrintSettings();
-  const barcodeType = type || ps.barcodeType || "CODE128";
   const template = getActiveBarcodeTemplate();
+  const barcodeType: BarcodeType = type || template.barcodeType || "CODE128";
 
   const formatMap: Record<string, string> = {
     "CODE128": "CODE128",
@@ -414,7 +415,11 @@ export async function generateBarcodeImage(value: string, type?: BarcodeType): P
 export async function generateAndPrintBarcode(product: {
   id: number; name: string; barcode?: string | null; sell_price: number; quantity: number; sku?: string | null;
 }) {
-  const barcodeValue = product.barcode || String(product.id);
+  const raw = (product.barcode || "").trim();
+  const barcodeValue = raw || (product.id > 0 ? String(product.id) : "");
+  if (!barcodeValue || barcodeValue === "0") {
+    throw new Error(`المنتج "${product.name}" ليس لديه باركود — أضف باركود للمنتج أولاً`);
+  }
   const storeName = await getStoreName();
 
   const svgData = await generateBarcodeImage(barcodeValue);
@@ -433,66 +438,4 @@ export async function generateAndPrintBarcode(product: {
 
 export async function generateBarcodePreview(value: string, type?: BarcodeType): Promise<string> {
   return generateBarcodeImage(value, type);
-}
-
-// ===== Barcode Validation =====
-
-export function validateBarcode(value: string, type: BarcodeType): { valid: boolean; error?: string } {
-  if (!value || value.trim().length === 0) {
-    return { valid: false, error: "رقم الباركود مطلوب" };
-  }
-
-  switch (type) {
-    case "EAN13":
-      if (!/^\d{12,13}$/.test(value)) {
-        return { valid: false, error: "EAN-13 يجب أن يحتوي على 12 أو 13 رقم" };
-      }
-      break;
-    case "EAN8":
-      if (!/^\d{7,8}$/.test(value)) {
-        return { valid: false, error: "EAN-8 يجب أن يحتوي على 7 أو 8 أرقام" };
-      }
-      break;
-    case "UPC_A":
-      if (!/^\d{11,12}$/.test(value)) {
-        return { valid: false, error: "UPC-A يجب أن يحتوي على 11 أو 12 رقم" };
-      }
-      break;
-    case "CODE128":
-    case "QR_CODE":
-    default:
-      if (value.length > 80) {
-        return { valid: false, error: "القيمة طويلة جداً للباركود" };
-      }
-      break;
-  }
-
-  return { valid: true };
-}
-
-// ===== Print from HTML (for reports, statements, etc.) =====
-
-export function printHtml(html: string, _title?: string) {
-  const iframe = document.createElement("iframe");
-  iframe.style.position = "fixed";
-  iframe.style.top = "-9999px";
-  iframe.style.left = "-9999px";
-  iframe.style.width = "1px";
-  iframe.style.height = "1px";
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!doc) {
-    document.body.removeChild(iframe);
-    return;
-  }
-
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  setTimeout(() => {
-    iframe.contentWindow?.print();
-    setTimeout(() => document.body.removeChild(iframe), 1000);
-  }, 500);
 }

@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { listPrinters } from "../utils/directPrint";
+import { api } from "../api";
+import { buildPageCss, getPaperSpec, resolvePrinter, type DocType } from "../utils/printSystem";
 
 const PAPER_SIZES = [
   { value: "58mm", label: "58mm حرارية", width: 58, height: 200 },
@@ -8,27 +10,88 @@ const PAPER_SIZES = [
   { value: "A4", label: "A4", width: 210, height: 297 },
 ];
 
+const PRINTER_KEY = "tabarak_print_printer";
+
+const VIRTUAL_PATTERNS = [/pdf/i, /xps/i, /onenote/i, /fax/i, /anydesk/i, /teamviewer/i, /remote desktop/i];
+const THERMAL_PATTERNS = [/xp-/i, /xprinter/i, /pos\b/i, /80mm/i, /58mm/i, /thermal/i, /tsc/i, /zebra/i, /rongta/i, /goojprt/i, /jolimark/i, /srp-?/i, /tpp/i, /printer.*80/i];
+
+/** طابعات مثل "Microsoft Print to PDF" لا تطبع ورقاً بل تفتح نافذة حفظ ملف. */
+export function isVirtualPrinter(name: string): boolean {
+  const n = (name || "").trim();
+  if (!n) return false;
+  return VIRTUAL_PATTERNS.some((r) => r.test(n));
+}
+
+/** اختيار طابعة حقيقية (تفضيل الطابعات الحرارية) عند عدم وجود طابعة افتراضية مناسبة. */
+function pickPhysicalPrinter(list: string[]): string {
+  const physical = list.filter((p) => !isVirtualPrinter(p));
+  if (physical.length === 0) return "";
+  return physical.find((p) => THERMAL_PATTERNS.some((r) => r.test(p))) || physical[0];
+}
+
 interface PrintPreviewProps {
   html: string;
   title?: string;
   onClose: () => void;
-  onPrint?: (printer: string, copies: number) => void;
+  onPrint?: (printer: string, copies: number, html: string) => void;
   paperSize?: string;
   onPaperSizeChange?: (newPaperSize: string) => void;
+  /** لاختيار الطابعة الموحدة (resolvePrinter) عند عدم وجود اختيار سابق */
+  docType?: DocType;
 }
 
-export default function PrintPreview({ html, title, onClose, onPrint, paperSize: initialPaperSize, onPaperSizeChange }: PrintPreviewProps) {
+export default function PrintPreview({ html, title, onClose, onPrint, paperSize: initialPaperSize, onPaperSizeChange, docType }: PrintPreviewProps) {
   const [printers, setPrinters] = useState<string[]>([]);
   const [selectedPrinter, setSelectedPrinter] = useState("");
   const [copies, setCopies] = useState(1);
   const [zoom, setZoom] = useState(100);
   const [paperSize, setPaperSize] = useState(initialPaperSize || "80mm");
   const [exporting, setExporting] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [printDone, setPrintDone] = useState("");
+  const [printError, setPrintError] = useState("");
+  const [defaultPrinter, setDefaultPrinter] = useState("");
   const [currentHtml, setCurrentHtml] = useState(html);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
-    listPrinters().then(setPrinters).catch(() => {});
+    (async () => {
+      try {
+        const list = await listPrinters();
+        setPrinters(list);
+
+        let def = "";
+        try {
+          def = (await api.getDefaultPrinter()) || "";
+        } catch {
+          def = "";
+        }
+        setDefaultPrinter(def);
+
+        // احترم اختيار المستخدم السابق إن كان طابعة حقيقية
+        const saved = localStorage.getItem(PRINTER_KEY);
+        if (saved !== null && (saved === "" || (list.includes(saved) && !isVirtualPrinter(saved)))) {
+          setSelectedPrinter(saved);
+          return;
+        }
+        // الطابعة الموحدة للمستند من إعدادات الطباعة (resolvePrinter)
+        if (docType) {
+          const configured = resolvePrinter(docType);
+          if (configured && list.includes(configured) && !isVirtualPrinter(configured)) {
+            setSelectedPrinter(configured);
+            return;
+          }
+        }
+        if (def && !isVirtualPrinter(def)) {
+          setSelectedPrinter(""); // الافتراضية حقيقية → استخدمها
+          return;
+        }
+        // الطابعة الافتراضية افتراضية (PDF مثلاً) → اختر طابعة حقيقية تلقائياً
+        setSelectedPrinter(pickPhysicalPrinter(list));
+      } catch {
+        // تجاهل
+      }
+    })();
   }, []);
 
   const paperInfo = PAPER_SIZES.find((p) => p.value === paperSize) || PAPER_SIZES[1];
@@ -56,24 +119,60 @@ export default function PrintPreview({ html, title, onClose, onPrint, paperSize:
     }
   };
 
+  // للورق الحراري نقيس ارتفاع المحتوى الحقيقي ونضبط مقاس الصفحة عليه،
+  // حتى لا تكون الصفحة أطول من الورق (يُهدر ورق) ولا أقصر (تُقسم الفاتورة).
+  const measureContentHeightMm = (): number | null => {
+    try {
+      const body = iframeRef.current?.contentDocument?.body;
+      if (!body || !body.scrollHeight) return null;
+      const hMm = body.scrollHeight * (25.4 / 96);
+      if (!isFinite(hMm) || hMm <= 0) return null;
+      return Math.ceil(hMm) + 6;
+    } catch {
+      return null;
+    }
+  };
+
+  const getOutputHtml = (): string => {
+    const spec = getPaperSpec(paperSize);
+    if (!spec) return currentHtml;
+    const css = buildPageCss(paperSize, {
+      heightMm: spec.thermal ? (measureContentHeightMm() ?? undefined) : (spec.heightMm ?? undefined),
+    });
+    if (!css) return currentHtml;
+    const tag = `<style id="tabarak-page-css">${css}</style>`;
+    return currentHtml.includes("</head>")
+      ? currentHtml.replace("</head>", `${tag}</head>`)
+      : currentHtml + tag;
+  };
+
   const handlePrint = async () => {
+    setPrintError("");
+    setPrintDone("");
+    const outputHtml = getOutputHtml();
     if (onPrint) {
-      onPrint(selectedPrinter, copies);
+      onPrint(selectedPrinter, copies, outputHtml);
       return;
     }
+    setPrinting(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("print_html_direct", {
-        htmlContent: currentHtml,
+        htmlContent: outputHtml,
         printerName: selectedPrinter || "",
-        copies: copies,
+        copies,
       });
+      setPrintDone(`✅ تمت الطباعة${selectedPrinter ? ` على "${selectedPrinter}"` : ""}`);
+      window.setTimeout(() => setPrintDone(""), 4000);
     } catch (e) {
-      console.error("Print failed:", e);
+      setPrintError(String(e));
+    } finally {
+      setPrinting(false);
     }
   };
 
   const handleExportPdf = async () => {
+    setPrintError("");
     setExporting(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -88,12 +187,12 @@ export default function PrintPreview({ html, title, onClose, onPrint, paperSize:
         return;
       }
       await invoke("export_pdf_direct", {
-        htmlContent: currentHtml,
+        htmlContent: getOutputHtml(),
         title: title || "invoice",
         savePath: savePath,
       });
     } catch (e) {
-      console.error("PDF export failed:", e);
+      setPrintError(String(e));
     } finally {
       setExporting(false);
     }
@@ -147,7 +246,14 @@ export default function PrintPreview({ html, title, onClose, onPrint, paperSize:
           <label style={{ fontSize: 12, color: "#475569" }}>الطابعة:</label>
           <select
             value={selectedPrinter}
-            onChange={(e) => setSelectedPrinter(e.target.value)}
+            onChange={(e) => {
+              setSelectedPrinter(e.target.value);
+              try {
+                localStorage.setItem(PRINTER_KEY, e.target.value);
+              } catch {
+                // ignore
+              }
+            }}
             style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: 12, minWidth: 150 }}
           >
             <option value="">الافتراضية</option>
@@ -155,6 +261,15 @@ export default function PrintPreview({ html, title, onClose, onPrint, paperSize:
               <option key={p} value={p}>{p}</option>
             ))}
           </select>
+
+          {isVirtualPrinter(selectedPrinter || defaultPrinter) && (
+            <span style={{
+              background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d",
+              padding: "2px 8px", borderRadius: 6, fontSize: 11, fontWeight: 600,
+            }}>
+              ⚠️ طابعة افتراضية (تحفظ كملف ولا تطبع)
+            </span>
+          )}
 
           <label style={{ fontSize: 12, color: "#475569" }}>المقاس:</label>
           <select
@@ -223,9 +338,28 @@ export default function PrintPreview({ html, title, onClose, onPrint, paperSize:
         {/* Footer */}
         <div style={{
           padding: "10px 20px", borderTop: "1px solid #e2e8f0",
-          display: "flex", gap: 8, justifyContent: "flex-end", alignItems: "center",
+          display: "flex", gap: 8, justifyContent: "space-between", alignItems: "center",
           background: "#f8fafc",
         }}>
+          {printError && (
+            <span style={{
+              color: "#b91c1c", fontSize: 12, fontWeight: 600,
+              background: "#fef2f2", border: "1px solid #fecaca",
+              borderRadius: 6, padding: "4px 10px", maxWidth: "60%",
+            }}>
+              ❌ {printError}
+            </span>
+          )}
+          {printDone && (
+            <span style={{
+              color: "#15803d", fontSize: 12, fontWeight: 600,
+              background: "#f0fdf4", border: "1px solid #bbf7d0",
+              borderRadius: 6, padding: "4px 10px", maxWidth: "60%",
+            }}>
+              {printDone}
+            </span>
+          )}
+          <div style={{ display: "flex", gap: 8, alignItems: "center", marginLeft: "auto" }}>
           <button onClick={onClose} style={{
             padding: "8px 16px", borderRadius: 8, border: "1px solid #cbd5e1",
             background: "#fff", cursor: "pointer", fontSize: 13, fontWeight: 500,
@@ -242,11 +376,23 @@ export default function PrintPreview({ html, title, onClose, onPrint, paperSize:
           >
             {exporting ? "⏳ جاري التصدير..." : "📄 تصدير PDF"}
           </button>
-          <button onClick={handlePrint} style={{
-            padding: "8px 20px", borderRadius: 8, border: "none",
-            background: "linear-gradient(135deg, #2563eb, #1d4ed8)", color: "#fff",
-            cursor: "pointer", fontSize: 13, fontWeight: 600,
-          }}>🖨️ طباعة</button>
+          <button
+            onClick={handlePrint}
+            disabled={printing || exporting}
+            style={{
+              padding: "8px 20px", borderRadius: 8, border: "none",
+              background: printing
+                ? "#94a3b8"
+                : "linear-gradient(135deg, #2563eb, #1d4ed8)",
+              color: "#fff",
+              cursor: printing ? "wait" : "pointer",
+              fontSize: 13, fontWeight: 600,
+              opacity: printing ? 0.9 : 1,
+            }}
+          >
+            {printing ? "⏳ جارٍ الطباعة..." : "🖨️ طباعة"}
+          </button>
+          </div>
         </div>
       </div>
     </div>

@@ -8,9 +8,12 @@ import {
   BarcodeType,
   saveProfessionalPrintSettings,
   testPagePrint,
+  generateStyledReceiptHTML,
 } from "../utils/printSystem";
 import { useToast } from "../components/ui";
-import { getPrintSettings, generateBarcodePreview } from "../utils/directPrint";
+import { getPrintSettings, savePrintSettings, generateBarcodePreview } from "../utils/directPrint";
+import { api } from "../api";
+import { isVirtualPrinter } from "./PrintPreview";
 
 /* ───────── Constants ───────── */
 
@@ -93,6 +96,23 @@ export default function PrintSettingsCard({
     "thermal80"
   );
   const [barcodePreviewUrl, setBarcodePreviewUrl] = useState<string>("");
+  // إعدادات الإيصال (تُحفَظ في مخزن الطباعة الموحد وتظهر فوراً في الواجهة)
+  const [receipt, setReceipt] = useState(() => getPrintSettings());
+  const updateReceipt = useCallback((patch: Partial<ReturnType<typeof getPrintSettings>>) => {
+    setReceipt(savePrintSettings(patch));
+  }, []);
+
+  // طابعة ويندوز الافتراضية (تظهر في قسم الطابعات حتى يعرف المستخدم ما ستطب عليه النظام)
+  const [sysDefaultPrinter, setSysDefaultPrinter] = useState("");
+  const loadSysDefault = useCallback(() => {
+    api
+      .getDefaultPrinter()
+      .then((p) => setSysDefaultPrinter((p || "").trim()))
+      .catch(() => setSysDefaultPrinter(""));
+  }, []);
+  useEffect(() => {
+    loadSysDefault();
+  }, [loadSysDefault]);
 
   /* ── Updaters ── */
 
@@ -231,200 +251,31 @@ export default function PrintSettingsCard({
   /* ── Invoice Preview HTML ── */
 
   const previewHtml = useMemo(() => {
-    const ps = getPrintSettings();
     const paper =
       previewMode === "thermal80"
         ? "80mm"
         : previewMode === "thermal58"
         ? "58mm"
         : "A4";
-    const isThermal = paper === "58mm" || paper === "80mm";
-    const bodyWidth = paper === "58mm" ? "58mm" : paper === "80mm" ? "80mm" : "210mm";
-    const fontSize = ps.receiptFontSize || 10;
-    const align = ps.receiptHeaderAlign || "center";
-    const pad = isThermal ? "4mm" : "12mm";
-    const headerSize = isThermal ? fontSize + 6 : fontSize + 12;
-    const titleSize = isThermal ? fontSize + 2 : fontSize + 5;
-
-    const sampleItems = [
-      { name: "شاحن لاسلكي", qty: 2, price: 150, total: 300 },
-      { name: "كابل USB", qty: 3, price: 45, total: 135 },
-      { name: "سماعات بلوتوث", qty: 1, price: 299, total: 299 },
-    ];
-
-    const itemsHtml = sampleItems
-      .map(
-        (it, idx) => `<tr>
-        <td style="padding:3px 0;border-bottom:1px solid #eee">${idx + 1}</td>
-        <td style="padding:3px 0;border-bottom:1px solid #eee">${it.name}</td>
-        <td style="padding:3px 4px;border-bottom:1px solid #eee;text-align:center">${it.qty}</td>
-        <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center">${it.price.toFixed(2)}</td>
-        <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center;font-weight:700">${it.total.toFixed(2)}</td>
-      </tr>`
-      )
-      .join("");
-
-    const showDate = ps.receiptShowDate !== false;
-    const showCustomer = ps.receiptShowCustomer !== false;
-    const showPayment = ps.receiptShowPayment !== false;
-    const showEmployee = ps.receiptShowEmployee !== false;
-
-    return `<!DOCTYPE html>
-<html lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
-<style>
-  @page { size: ${bodyWidth} auto; margin: ${isThermal ? "2mm" : "8mm"}; }
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body {
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
-    font-size: ${isThermal ? fontSize : fontSize + 1}px;
-    width: ${bodyWidth};
-    margin: 0 auto;
-    padding: ${pad};
-    direction: rtl;
-    color: #1a1a2e;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-    line-height: 1.5;
-  }
-  .invoice-box {
-    border: ${isThermal ? "none" : `2px solid ${settings.documents.sales_invoice.colors.primary}`};
-    border-radius: ${isThermal ? "0" : "12px"};
-    padding: ${isThermal ? "2mm" : "8mm"};
-    background: #fff;
-  }
-  .header { text-align: ${align}; margin-bottom: ${isThermal ? "2mm" : "5mm"}; }
-  .store-name {
-    font-size: ${headerSize}px;
-    font-weight: 800;
-    color: ${settings.documents.sales_invoice.colors.primary};
-    letter-spacing: 1px;
-    margin-bottom: 2mm;
-  }
-  .store-info { font-size: ${isThermal ? fontSize - 2 : fontSize}px; color: #555; line-height: 1.6; }
-  .divider {
-    border: none;
-    border-top: 2px solid ${settings.documents.sales_invoice.colors.primary};
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-  }
-  .divider-dashed {
-    border: none;
-    border-top: 1px dashed #ccc;
-    margin: ${isThermal ? "1.5mm" : "3mm"} 0;
-  }
-  .doc-badge {
-    display: inline-block;
-    background: ${settings.documents.sales_invoice.colors.primary};
-    color: #fff;
-    padding: ${isThermal ? "1mm 3mm" : "2mm 6mm"};
-    border-radius: 6px;
-    font-size: ${titleSize}px;
-    font-weight: 700;
-    margin: ${isThermal ? "1mm 0" : "2mm 0"};
-    letter-spacing: 0.5px;
-  }
-  .meta-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: ${isThermal ? "1mm" : "2mm"};
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .meta-item { display: flex; flex-direction: column; }
-  .meta-label { font-size: ${isThermal ? fontSize - 3 : fontSize - 2}px; color: #888; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-  .meta-value { font-weight: 700; color: #1a1a2e; }
-  .items-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .items-table thead th {
-    background: ${settings.documents.sales_invoice.colors.primary};
-    color: #fff;
-    padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"};
-    font-weight: 700;
-    font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px;
-    text-align: center;
-  }
-  .items-table tbody tr:nth-child(even) { background: #f8f9fc; }
-  .items-table td { padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"}; border-bottom: 1px solid #eee; }
-  .totals-box {
-    margin: ${isThermal ? "2mm" : "5mm"} 0;
-    background: #f8f9fc;
-    border-radius: ${isThermal ? "0" : "8px"};
-    padding: ${isThermal ? "2mm" : "4mm"};
-  }
-  .total-row {
-    display: flex;
-    justify-content: space-between;
-    padding: ${isThermal ? "0.8mm" : "1.5mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .total-row.grand {
-    font-weight: 800;
-    font-size: ${isThermal ? fontSize + 2 : fontSize + 4}px;
-    color: ${settings.documents.sales_invoice.colors.primary};
-    border-top: 2px solid ${settings.documents.sales_invoice.colors.primary};
-    padding-top: ${isThermal ? "2mm" : "3mm"};
-    margin-top: ${isThermal ? "1mm" : "2mm"};
-  }
-  .payment-badge {
-    display: inline-block;
-    background: #e8f5e9;
-    color: #2e7d32;
-    padding: ${isThermal ? "1mm 2mm" : "1.5mm 4mm"};
-    border-radius: 4px;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-    font-weight: 600;
-  }
-  .footer { text-align: center; margin-top: ${isThermal ? "3mm" : "6mm"}; }
-  .footer-line { font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px; color: #888; margin: 1mm 0; }
-  .thank-you { font-size: ${isThermal ? fontSize : fontSize + 2}px; font-weight: 800; color: ${settings.documents.sales_invoice.colors.primary}; margin-top: 2mm; }
-</style></head><body>
-<div class="invoice-box">
-  <div class="header">
-    ${settings.companyInfo.logo ? `<img src="${settings.companyInfo.logo}" alt="logo" style="max-width:${isThermal ? "30mm" : "40mm"};max-height:${isThermal ? "15mm" : "25mm"};object-fit:contain;margin:0 auto ${isThermal ? "1mm" : "3mm"};display:block;" />` : ""}
-    <div class="store-name">${settings.companyInfo.nameAr || "تبارك"}</div>
-    <div class="store-info">
-      ${settings.companyInfo.phone ? `📞 ${settings.companyInfo.phone}` : ""}
-      ${settings.companyInfo.phone && settings.companyInfo.address ? " | " : ""}
-      ${settings.companyInfo.address ? `📍 ${settings.companyInfo.address}` : ""}
-    </div>
-  </div>
-  <hr class="divider">
-  <div style="text-align:center"><span class="doc-badge">فاتورة بيع</span></div>
-  <div class="meta-grid">
-    <div class="meta-item"><span class="meta-label">رقم الفاتورة</span><span class="meta-value">#10001</span></div>
-    ${showDate ? `<div class="meta-item"><span class="meta-label">التاريخ</span><span class="meta-value">2025-01-15</span></div>` : ""}
-    ${showCustomer ? `<div class="meta-item"><span class="meta-label">العميل</span><span class="meta-value">أحمد محمد</span></div>` : ""}
-    ${showPayment ? `<div class="meta-item"><span class="meta-label">طريقة الدفع</span><span class="meta-value">💵 نقدي</span></div>` : ""}
-    ${showEmployee ? `<div class="meta-item"><span class="meta-label">الموظف</span><span class="meta-value">سارة</span></div>` : ""}
-  </div>
-  <hr class="divider-dashed">
-  <table class="items-table">
-    <thead><tr>
-      <th style="width:8%">#</th>
-      <th style="text-align:right;${isThermal ? "" : "width:42%"}">الصنف</th>
-      <th style="width:15%">الكمية</th>
-      <th style="width:17%">السعر</th>
-      <th style="width:18%">الإجمالي</th>
-    </tr></thead>
-    <tbody>${itemsHtml}</tbody>
-  </table>
-  <div class="totals-box">
-    <div class="total-row"><span>المجموع الفرعي</span><span>734.00</span></div>
-    <div class="total-row" style="color:#c62828"><span>الخصم</span><span>-20.00</span></div>
-    <div class="total-row grand"><span>الصافي</span><span>714.00 ج.م</span></div>
-  </div>
-  ${showPayment ? `<div style="text-align:center;margin:2mm 0"><span class="payment-badge">💵 الدفع نقدي</span></div>` : ""}
-  <hr class="divider-dashed">
-  <div class="footer">
-    <div class="thank-you">${ps.receiptThankYouText || "شكراً لاختياركم!"}</div>
-    <div class="footer-line" style="margin-top:1mm">تبارك - نظام إدارة المبيعات</div>
-  </div>
-</div>
-</body></html>`;
+    // معاينة الفاتورة تستخدم القالب الموحد نفسه (بدون قوالب مكررة أو خطوط عن بُعد)
+    return generateStyledReceiptHTML({
+      paper,
+      theme: "sale",
+      docTitle: "فاتورة بيع",
+      invoiceNo: "10001",
+      date: "2025-01-15",
+      customerName: "أحمد محمد",
+      paymentMethod: "cash",
+      employeeName: "سارة",
+      items: [
+        { name: "شاحن لاسلكي", quantity: 2, price: 150, total: 300 },
+        { name: "كابل USB", quantity: 3, price: 45, total: 135 },
+        { name: "سماعات بلوتوث", quantity: 1, price: 299, total: 299 },
+      ],
+      total: 734,
+      discount: 20,
+      netTotal: 714,
+    });
   }, [previewMode, settings]);
 
   /* ── Subcomponents ── */
@@ -637,9 +488,26 @@ export default function PrintSettingsCard({
               </>
             ),
           })}
+          <div style={{ marginTop: 8, fontSize: 12, color: "#8b95a7" }}>
+            طابعة ويندوز الافتراضية:{" "}
+            <strong style={{ color: "#e6edf3" }}>
+              {sysDefaultPrinter || "غير معروفة"}
+            </strong>
+            {sysDefaultPrinter && isVirtualPrinter(sysDefaultPrinter) && (
+              <span style={{ color: "#e3b341", marginRight: 6 }}>
+                (افتراضية — تحفظ الطباعة ملفاً ولا تطبع ورقاً)
+              </span>
+            )}
+          </div>
         </div>
         <div className="psc-btn-row">
-          <button className="psc-btn-secondary" onClick={onPrintersRefresh}>
+          <button
+            className="psc-btn-secondary"
+            onClick={() => {
+              onPrintersRefresh();
+              loadSysDefault();
+            }}
+          >
             🔄 تحديث قائمة الطابعات
           </button>
           <button className="psc-btn-secondary" onClick={handleTestPrint}>
@@ -741,22 +609,10 @@ export default function PrintSettingsCard({
               ),
             })}
           </div>
-          <div>
-            {renderLabel("التكبير/التصغير (50%-200%)")}
-            {renderInput({
-              type: "number",
-              min: 50,
-              max: 200,
-              value: currentDoc.scale ?? 100,
-              onChange: (e) =>
-                updateDocConfig("scale", Math.max(50, Math.min(200, parseInt(e.target.value) || 100))),
-            })}
-          </div>
         </div>
         <div className="psc-checkbox-grid-3">
           {renderCheckbox(currentDoc.showHeader, (v) => updateDocConfig("showHeader", v), "إظهار رأس المستند")}
           {renderCheckbox(currentDoc.showFooter, (v) => updateDocConfig("showFooter", v), "إظهار ذيل المستند")}
-          {renderCheckbox(currentDoc.showLogo, (v) => updateDocConfig("showLogo", v), "إظهار الشعار")}
         </div>
         <div className="psc-section-subtitle">📐 الهوامش (mm)</div>
         <div className="psc-grid-4">
@@ -859,24 +715,18 @@ export default function PrintSettingsCard({
               type: "number",
               min: 7,
               max: 20,
-              value: getPrintSettings().receiptFontSize || 10,
+              value: receipt.receiptFontSize || 10,
               onChange: (e) => {
                 const v = Math.max(7, Math.min(20, parseInt(e.target.value) || 10));
-                const ps = getPrintSettings();
-                ps.receiptFontSize = v;
-                localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
+                updateReceipt({ receiptFontSize: v });
               },
             })}
           </div>
           <div>
             {renderLabel("محاذاة الرأس")}
             {renderSelect({
-              value: getPrintSettings().receiptHeaderAlign || "center",
-              onChange: (e) => {
-                const ps = getPrintSettings();
-                ps.receiptHeaderAlign = e.target.value;
-                localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
-              },
+              value: receipt.receiptHeaderAlign || "center",
+              onChange: (e) => updateReceipt({ receiptHeaderAlign: e.target.value }),
               children: (
                 <>
                   <option value="right">يمين</option>
@@ -889,11 +739,9 @@ export default function PrintSettingsCard({
           <div>
             {renderLabel("الobraḍ (العرض)")}
             {renderSelect({
-              value: getPrintSettings().receiptPrinter || "80mm",
+              value: receipt.receiptPrinter || "80mm",
               onChange: (e) => {
-                const ps = getPrintSettings();
-                ps.receiptPrinter = e.target.value;
-                localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
+                updateReceipt({ receiptPrinter: e.target.value });
                 setPreviewMode(
                   e.target.value === "58mm" ? "thermal58" : e.target.value === "80mm" ? "thermal80" : "a4"
                 );
@@ -910,39 +758,23 @@ export default function PrintSettingsCard({
         </div>
         <div className="psc-checkbox-grid-2">
           {renderCheckbox(
-            getPrintSettings().receiptShowDate !== false,
-            (v) => {
-              const ps = getPrintSettings();
-              ps.receiptShowDate = v;
-              localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
-            },
+            receipt.receiptShowDate !== false,
+            (v) => updateReceipt({ receiptShowDate: v }),
             "إظهار التاريخ"
           )}
           {renderCheckbox(
-            getPrintSettings().receiptShowCustomer !== false,
-            (v) => {
-              const ps = getPrintSettings();
-              ps.receiptShowCustomer = v;
-              localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
-            },
+            receipt.receiptShowCustomer !== false,
+            (v) => updateReceipt({ receiptShowCustomer: v }),
             "إظهار اسم العميل"
           )}
           {renderCheckbox(
-            getPrintSettings().receiptShowPayment !== false,
-            (v) => {
-              const ps = getPrintSettings();
-              ps.receiptShowPayment = v;
-              localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
-            },
+            receipt.receiptShowPayment !== false,
+            (v) => updateReceipt({ receiptShowPayment: v }),
             "إظهار طريقة الدفع"
           )}
           {renderCheckbox(
-            getPrintSettings().receiptShowEmployee !== false,
-            (v) => {
-              const ps = getPrintSettings();
-              ps.receiptShowEmployee = v;
-              localStorage.setItem("tabarak_print_settings", JSON.stringify(ps));
-            },
+            receipt.receiptShowEmployee !== false,
+            (v) => updateReceipt({ receiptShowEmployee: v }),
             "إظهار الموظف"
           )}
         </div>
@@ -1208,6 +1040,7 @@ export default function PrintSettingsCard({
               {renderCheckbox(bc.showPrice, (v) => updateBarcode("showPrice", v), "إظهار السعر")}
               {renderCheckbox(bc.showBarcode, (v) => updateBarcode("showBarcode", v), "إظهار الباركود")}
               {renderCheckbox(bc.showSku, (v) => updateBarcode("showSku", v), "إظهار SKU")}
+              {renderCheckbox(bc.showStoreName, (v) => updateBarcode("showStoreName", v), "إظهار اسم المتجر")}
               {renderCheckbox(bc.border, (v) => updateBarcode("border", v), "حدود للملصقات")}
             </div>
           </div>
@@ -1236,9 +1069,11 @@ export default function PrintSettingsCard({
               boxShadow: "0 2px 8px rgba(0,0,0,0.08)",
             }}>
               {/* Store name */}
-              <div style={{ fontSize: Math.max(7, fontSizeScaled - 2), fontWeight: 700, color: "#1e293b", textAlign: "center", lineHeight: 1.2 }}>
-                {settings.companyInfo.nameAr || "اسم المتجر"}
-              </div>
+              {bc.showStoreName && (
+                <div style={{ fontSize: Math.max(7, fontSizeScaled - 2), fontWeight: 700, color: "#1e293b", textAlign: "center", lineHeight: 1.2 }}>
+                  {settings.companyInfo.nameAr || "اسم المتجر"}
+                </div>
+              )}
               {/* Product name */}
               {bc.showName && (
                 <div style={{ fontSize: fontSizeScaled, color: "#334155", textAlign: "center", lineHeight: 1.2, fontWeight: 500 }}>

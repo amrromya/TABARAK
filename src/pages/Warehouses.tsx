@@ -99,7 +99,10 @@ export function Warehouses() {
   return (
     <div>
       <div className="page-head">
-        <h1>{t("warehouses")}</h1>
+        <div className="page-head-main">
+          <h1>{t("warehouses")}</h1>
+          <p className="page-sub">{t("pageSubWarehouses")}</p>
+        </div>
         <span className="date-badge">{rows.length} {t("warehouseCount")}</span>
       </div>
 

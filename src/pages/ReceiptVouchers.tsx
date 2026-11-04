@@ -143,7 +143,10 @@ export function ReceiptVouchers() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>{t("receiptVouchersTitle")}</h1>
+        <div className="page-head-main">
+          <h1>{t("receiptVouchersTitle")}</h1>
+          <p className="page-sub">{t("pageSubReceipts")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"

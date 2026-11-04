@@ -17,6 +17,8 @@ export interface InvoiceBarProps {
   setWarehouseId: (s: string) => void;
   warehouseStats: WarehouseStats | null;
   onAddWarehouse: (name: string) => Promise<void>;
+  /** وضع عرض فقط (فاتورة محفوظة لم يتم فتحها للتعديل) */
+  disabled?: boolean;
 }
 
 export function InvoiceBar({
@@ -32,6 +34,7 @@ export function InvoiceBar({
   setWarehouseId,
   warehouseStats,
   onAddWarehouse,
+  disabled = false,
 }: InvoiceBarProps) {
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
@@ -76,11 +79,13 @@ export function InvoiceBar({
             min={0}
             step="0.01"
             value={discount}
+            disabled={disabled}
             onChange={(e) => setDiscount(Number(e.target.value))}
           />
           <div className="inv-bar-toggle">
             <button
               type="button"
+              disabled={disabled}
               className={discountType === "amount" ? "active" : ""}
               onClick={() => setDiscountType("amount")}
             >
@@ -88,6 +93,7 @@ export function InvoiceBar({
             </button>
             <button
               type="button"
+              disabled={disabled}
               className={discountType === "percent" ? "active" : ""}
               onClick={() => setDiscountType("percent")}
             >
@@ -104,6 +110,7 @@ export function InvoiceBar({
           min={0}
           step="0.01"
           value={additional}
+          disabled={disabled}
           onChange={(e) => setAdditional(Number(e.target.value))}
         />
       </div>
@@ -150,6 +157,7 @@ export function InvoiceBar({
           <div className="inv-bar-wh-select">
             <select
               value={warehouseId}
+              disabled={disabled}
               onChange={(e) => setWarehouseId(e.target.value)}
             >
               <option value="">— بدون مستودع —</option>
@@ -163,6 +171,7 @@ export function InvoiceBar({
               type="button"
               className="inv-bar-add-btn"
               title="إضافة مستودع جديد"
+              disabled={disabled}
               onClick={() => setAdding(true)}
             >
               +

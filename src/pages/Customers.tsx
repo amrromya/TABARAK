@@ -354,7 +354,10 @@ export function Customers({
   return (
     <div className="page cust-page">
       <div className="page-head">
-        <h1>{t("customers")}</h1>
+        <div className="page-head-main">
+          <h1>{t("customers")}</h1>
+          <p className="page-sub">{t("pageSubCustomers")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"
@@ -423,7 +426,7 @@ export function Customers({
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={6} className="empty">
+                <td colSpan={6} className="empty empty-loading">
                   {t("loading")}
                 </td>
               </tr>

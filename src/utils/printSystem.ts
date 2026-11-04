@@ -102,6 +102,7 @@ export interface BarcodeConfig {
   showPrice: boolean;
   showBarcode: boolean;
   showSku: boolean;
+  showStoreName: boolean;
   barcodeType: BarcodeType;
   columnsPerRow: number;
   labelGap: number;
@@ -288,6 +289,7 @@ const DEFAULT_SETTINGS: ProfessionalPrintSettings = {
     showPrice: true,
     showBarcode: true,
     showSku: false,
+    showStoreName: true,
     barcodeType: "CODE128",
     columnsPerRow: 3,
     labelGap: 2,
@@ -302,6 +304,80 @@ const DEFAULT_SETTINGS: ProfessionalPrintSettings = {
     includeInvoiceData: true,
   },
 };
+
+// ===== أحجام الورق وقاعدة الـ @page =====
+// ملاحظة مهمة: Chromium (Edge) يتجاهل `size: 80mm auto` و `size: 210mm auto`
+// تماماً ويطبع على مقاس Letter (8.5×11)، لذلك نصدر دائماً طولين صريحين بالمليمتر.
+
+export interface PaperSpec {
+  widthMm: number;
+  heightMm: number | null; // null = ورق حراري (الطول حسب المحتوى)
+  thermal: boolean;
+}
+
+export const MM_PER_PX = 25.4 / 96;
+export const FALLBACK_THERMAL_HEIGHT_MM = 400;
+
+export function getPaperSpec(paperSize: string): PaperSpec | null {
+  switch (paperSize) {
+    case "58mm":
+      return { widthMm: 58, heightMm: null, thermal: true };
+    case "80mm":
+      return { widthMm: 80, heightMm: null, thermal: true };
+    case "A5":
+      return { widthMm: 148, heightMm: 210, thermal: false };
+    case "A4":
+      return { widthMm: 210, heightMm: 297, thermal: false };
+    default:
+      return null;
+  }
+}
+
+export function buildPageCss(
+  paperSize: string,
+  opts?: {
+    heightMm?: number;
+    widthMm?: number;
+    orientation?: Orientation;
+    margins?: { top: number; right: number; bottom: number; left: number };
+  }
+): string {
+  const spec = getPaperSpec(paperSize);
+  let width: number;
+  let height: number;
+  let thermal: boolean;
+  if (spec) {
+    width = spec.widthMm;
+    height = Math.round(spec.heightMm ?? opts?.heightMm ?? FALLBACK_THERMAL_HEIGHT_MM);
+    thermal = spec.thermal;
+  } else if (paperSize === "custom" && opts?.widthMm) {
+    width = Math.round(opts.widthMm);
+    height = Math.round(opts.heightMm ?? FALLBACK_THERMAL_HEIGHT_MM);
+    thermal = false;
+  } else {
+    return "";
+  }
+  if (opts?.orientation === "landscape") {
+    const w = width;
+    width = height;
+    height = w;
+  }
+  const margins = opts?.margins
+    ? `${opts.margins.top}mm ${opts.margins.right}mm ${opts.margins.bottom}mm ${opts.margins.left}mm`
+    : thermal
+      ? "2mm"
+      : "8mm";
+  return `@page { size: ${width}mm ${height}mm; margin: ${margins}; }`;
+}
+
+export function injectStyle(html: string, css: string): string {
+  const tag = `<style id="tabarak-page-css">${css}</style>`;
+  const idx = html.lastIndexOf("</head>");
+  if (idx !== -1) {
+    return html.slice(0, idx) + tag + html.slice(idx);
+  }
+  return html + tag;
+}
 
 function deepMerge<T>(base: T, extra: Partial<T> | undefined | null): T {
   if (!extra) return base;
@@ -325,7 +401,57 @@ function deepMerge<T>(base: T, extra: Partial<T> | undefined | null): T {
   return out as T;
 }
 
+// ===== ترحيل إعدادات الباركود القديمة =====
+// المخزن القديم (tabarak_print_settings) كان يحمل إعدادات الباركود في حقول barcode*.
+// ننقلها مرة واحدة إلى barcodeConfig في المخزن الموحد حتى لا تضيع إعدادات المستخدم.
+
+const LEGACY_STORAGE_KEY = "tabarak_print_settings";
+
+function migrateLegacyBarcodeConfig(): void {
+  try {
+    const rawPro = localStorage.getItem(STORAGE_KEY);
+    const pro = rawPro ? JSON.parse(rawPro) : null;
+    if (pro && pro.barcodeConfig) return; // مُرحَّل بالفعل
+
+    const rawLegacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!rawLegacy) return;
+    const legacy = JSON.parse(rawLegacy);
+    if (!legacy || typeof legacy !== "object") return;
+
+    const toNum = (v: unknown, fallback: number) =>
+      typeof v === "number" && Number.isFinite(v) ? v : fallback;
+
+    const migrated: Partial<BarcodeConfig> = {};
+    if (typeof legacy.barcodeWidth === "number") migrated.widthMm = toNum(legacy.barcodeWidth, 38);
+    if (typeof legacy.barcodeHeight === "number") migrated.heightMm = toNum(legacy.barcodeHeight, 25);
+    if (typeof legacy.barcodeFontSize === "number") migrated.fontSize = toNum(legacy.barcodeFontSize, 9);
+    if (typeof legacy.barcodeShowName === "boolean") migrated.showName = legacy.barcodeShowName;
+    if (typeof legacy.barcodeShowPrice === "boolean") migrated.showPrice = legacy.barcodeShowPrice;
+    if (typeof legacy.barcodeShowBarcode === "boolean") migrated.showBarcode = legacy.barcodeShowBarcode;
+    if (typeof legacy.barcodeShowStoreName === "boolean") migrated.showStoreName = legacy.barcodeShowStoreName;
+    if (typeof legacy.barcodeType === "string") {
+      const allowed: BarcodeType[] = ["CODE128", "EAN13", "QR_CODE"];
+      migrated.barcodeType = (allowed.includes(legacy.barcodeType as BarcodeType)
+        ? legacy.barcodeType
+        : "CODE128") as BarcodeType;
+    }
+
+    const next = {
+      ...(pro || {}),
+      barcodeConfig: {
+        ...DEFAULT_SETTINGS.barcodeConfig,
+        ...(pro?.barcodeConfig || {}),
+        ...migrated,
+      },
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // تجاهل — الافتراضيات كافية
+  }
+}
+
 export function getProfessionalPrintSettings(): ProfessionalPrintSettings {
+  migrateLegacyBarcodeConfig();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -420,8 +546,52 @@ export async function testPagePrint(
   await printHtmlViaDialog(html, "Test Page");
 }
 
-function resolvePrinter(docConfig: PrintDocumentConfig, globalDefault: string): string {
-  return docConfig.printer || globalDefault || "";
+/**
+ * منطق واحد لاختيار الطابعة لكل مسارات الطباعة (مصدر الحقيقة).
+ * الأولوية: طابعة المستند (documents[docId].printer)
+ *           ← الطابعة الافتراضية العامة (defaultPrinter)
+ *           ← المرآة القديمة (receipt.profiles[docId].printer ثم barcode/report/invoice/default).
+ * يقبل أي معرّف مستند بما فيه الملففات القديمة غير المعرفة في DocType
+ * مثل customer_receipt / payment_receipt.
+ */
+export function resolvePrinter(docId: string, override?: string): string {
+  if (override) return override;
+  const pro = getProfessionalPrintSettings();
+  const docs = pro.documents as unknown as Record<
+    string,
+    PrintDocumentConfig | undefined
+  >;
+  const docPrinter = docs[docId]?.printer || "";
+  if (docPrinter) return docPrinter;
+  if (pro.defaultPrinter) return pro.defaultPrinter;
+  return readLegacyPrinter(docId);
+}
+
+function readLegacyPrinter(docId: string): string {
+  try {
+    const pro = getProfessionalPrintSettings() as ProfessionalPrintSettings & {
+      receipt?: Record<string, unknown>;
+    };
+    let legacy: Record<string, unknown> =
+      pro.receipt && typeof pro.receipt === "object" ? { ...pro.receipt } : {};
+    if (!Object.keys(legacy).length) {
+      const raw = localStorage.getItem("tabarak_print_settings");
+      legacy = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    }
+    const str = (v: unknown) => (typeof v === "string" && v ? v : "");
+    const profiles = (legacy.profiles || {}) as Record<
+      string,
+      { printer?: string } | undefined
+    >;
+    const profilePrinter = str(profiles[docId]?.printer);
+    if (profilePrinter) return profilePrinter;
+    if (docId === "barcode_label") return str(legacy.barcodePrinter);
+    if (docId === "report" || docId === "inventory_report")
+      return str(legacy.reportPrinter);
+    return str(legacy.invoicePrinter) || str(legacy.defaultPrinter);
+  } catch {
+    return "";
+  }
 }
 
 export async function printDocument(
@@ -429,12 +599,11 @@ export async function printDocument(
   htmlContent: string,
   customConfig?: Partial<PrintDocumentConfig>
 ): Promise<void> {
-  const globalSettings = getProfessionalPrintSettings();
   const baseConfig = getDocumentConfig(docType);
   const mergedConfig = deepMerge(baseConfig, customConfig);
   const mode = mergedConfig.mode;
   const copies = Math.max(1, mergedConfig.copies || 1);
-  const printerName = resolvePrinter(mergedConfig, globalSettings.defaultPrinter);
+  const printerName = mergedConfig.printer || resolvePrinter(docType);
 
   if (mode === "direct") {
     await printHtmlDirect(htmlContent, {
@@ -451,15 +620,43 @@ export async function printDocument(
   }
 
   if (mode === "preview") {
-    for (let i = 0; i < copies; i++) {
-      await openHtmlPreviewWindow(htmlContent, `${docType}-${i + 1}`);
-    }
+    // نافذة واحدة + طبعات متتالية (يمنع سباق توقيت النوافذ المتعددة)
+    await openHtmlPreviewWindow(htmlContent, docType, copies);
     return;
   }
 
-  for (let i = 0; i < copies; i++) {
-    await printHtmlViaDialog(htmlContent, `${docType}-${i + 1}`);
+  // نمط الحوار: نافذة iframe تباعًا مع انتظار الصور داخل كل نسخة
+  await printHtmlViaDialog(htmlContent, docType, copies);
+}
+
+/**
+ * الطباعة الموحدة لصفحات التطبيق (التقارير/الصيانة/الحضور/الكشوف).
+ * تحل محل إطار الطباعة المنسوخ داخل كل صفحة، وتمر على إعدادات الطباعة
+ * المركزية: الطابعة، عدد النسخ، نمط الطباعة (مباشر/معاينة) ومقاس الورق.
+ * ترمي خطأ عربياً واضحاً إذا تعذّرت الطباعة (مثل طابعة افتراضية).
+ */
+export async function printAppHtml(
+  html: string,
+  opts: { widthMm?: number; heightMm?: number; docType?: DocType } = {}
+): Promise<void> {
+  const widthMm = Math.round(opts.widthMm ?? 210);
+  const heightMm = Math.round(opts.heightMm ?? 297);
+  const isA4 = widthMm === 210 && heightMm === 297;
+  const docType = opts.docType ?? "report";
+  const paperSize = isA4 ? "A4" : "custom";
+  const margins = { top: 10, right: 10, bottom: 10, left: 10 };
+  // في النمط المباشر يقوم printHtmlDirect بحقن @page بنفسه
+  let output = html;
+  if (getDocumentConfig(docType).mode !== "direct") {
+    const css = buildPageCss(paperSize, { widthMm, heightMm, margins });
+    output = css ? injectStyle(html, css) : html;
   }
+  await printDocument(docType, output, {
+    paperSize,
+    customWidthMm: widthMm,
+    customHeightMm: heightMm,
+    margins,
+  });
 }
 
 interface DirectPrintOptions {
@@ -475,43 +672,117 @@ interface DirectPrintOptions {
 
 async function printHtmlDirect(
   html: string,
-  _opts: DirectPrintOptions
+  opts: DirectPrintOptions
 ): Promise<void> {
+  // الطباعة المباشرة تمر عبر أوامر Rust (Edge headless + Start-Process PrintTo)
+  // بدلاً من فتح المتصفح، مع تمرير الطابعة وعدد النسخ ومقاس الورق فعلياً.
+  const css = buildPageCss(opts.paperSize, {
+    orientation: opts.orientation,
+    margins: opts.margins,
+    widthMm: opts.customWidthMm,
+    heightMm: opts.customHeightMm,
+  });
+  const finalHtml = css ? injectStyle(html, css) : html;
   try {
-    if (api && typeof api.openHtmlInBrowser === "function") {
-      await api.openHtmlInBrowser(html, `print-${Date.now()}.html`);
-      return;
-    }
-  } catch {
-    // ignore
+    await api.printHtmlDirect(finalHtml, opts.printerName || "", Math.max(1, opts.copies || 1));
+  } catch (e) {
+    throw new Error(
+      `تعذّرت الطباعة المباشرة${opts.printerName ? ` على "${opts.printerName}"` : ""}: ${e}`
+    );
   }
-  await printHtmlViaDialog(html, "direct-fallback");
 }
 
+/** انتظار تحميل الصور فعليًا (load + decode) قبل الطباعة — بدل مؤقتات ثابتة. */
+async function waitForImages(doc: Document, maxMs = 2500): Promise<void> {
+  try {
+    const images = Array.from(doc.images || []);
+    if (images.length === 0) return;
+    const waitOne = (img: HTMLImageElement): Promise<void> => {
+      const decode = () =>
+        typeof img.decode === "function"
+          ? img.decode().catch(() => undefined)
+          : Promise.resolve();
+      if (img.complete) return decode();
+      return new Promise<void>((resolve) => {
+        img.addEventListener("load", () => void decode().then(resolve), { once: true });
+        img.addEventListener("error", () => resolve(), { once: true });
+      });
+    };
+    await Promise.race([
+      Promise.all(images.map(waitOne)),
+      new Promise<void>((resolve) => setTimeout(resolve, maxMs)),
+    ]);
+  } catch {
+    // تجاهل — الطباعة تكمل حتى لو تعذر تحميل صورة
+  }
+}
+
+/**
+ * فتح نافذة معاينة واحدة ثم إرسال الطباعة (نسخة أو أكثر) تباعًا
+ * (بدون سكربت داخل المستند حتى لا يحجبه سياسة أمان المحتوى CSP).
+ * تنتظر تحميل المستند والصور قبل الطباعة، وترمي خطأ واضحًا إذا فشلت.
+ */
 async function openHtmlPreviewWindow(
   html: string,
-  title: string
+  title: string,
+  copies = 1
 ): Promise<void> {
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  let w: Window | null = null;
   try {
-    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const w = window.open(
+    w = window.open(
       url,
       `print-preview-${title}-${Date.now()}`,
       "width=900,height=720,resizable=yes,scrollbars=yes"
     );
-    if (w) {
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      return;
-    }
   } catch {
-    // ignore
+    w = null;
   }
-  await printHtmlViaDialog(html, title);
+  if (!w) {
+    URL.revokeObjectURL(url);
+    // نافذة محظورة → ارجع لطريقة iframe القابلة للاستمرار
+    await printHtmlViaDialog(html, title, copies);
+    return;
+  }
+  try {
+    // انتظار اكتمال تحميل المستند (بحد أقصى 3 ثوانٍ)
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      try {
+        if (w.document.readyState === "complete") done();
+        else w.addEventListener("load", done, { once: true });
+      } catch {
+        done();
+      }
+      setTimeout(done, 3000);
+    });
+    await waitForImages(w.document, 2500);
+    // طبعات متتالية من نفس النافذة (يمنع سباق فتح نوافذ متعددة)
+    const n = Math.max(1, copies);
+    for (let i = 0; i < n; i++) {
+      try {
+        w.focus();
+        w.print();
+      } catch (e) {
+        throw new Error(`تعذّرت الطباعة من نافذة المعاينة: ${e}`);
+      }
+      if (i < n - 1) await new Promise((r) => setTimeout(r, 800));
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) {
+    try {
+      w.close();
+    } catch {
+      // ignore
+    }
+    URL.revokeObjectURL(url);
+    throw e;
+  }
 }
 
-function printHtmlViaDialog(html: string, title: string): Promise<void> {
-  return new Promise((resolve) => {
+function printHtmlViaDialog(html: string, title: string, copies = 1): Promise<void> {
+  return new Promise((resolve, reject) => {
     const iframe = document.createElement("iframe");
     iframe.style.position = "fixed";
     iframe.style.top = "-10000px";
@@ -522,10 +793,20 @@ function printHtmlViaDialog(html: string, title: string): Promise<void> {
     iframe.title = title;
     document.body.appendChild(iframe);
 
+    const cleanup = () => {
+      setTimeout(() => {
+        try {
+          document.body.removeChild(iframe);
+        } catch {
+          // ignore
+        }
+      }, 500);
+    };
+
     const doc = iframe.contentDocument || iframe.contentWindow?.document;
     if (!doc) {
-      try { document.body.removeChild(iframe); } catch {}
-      resolve();
+      cleanup();
+      reject(new Error(`تعذّر الوصول لمستند الطباعة المؤقت (${title})`));
       return;
     }
 
@@ -533,39 +814,26 @@ function printHtmlViaDialog(html: string, title: string): Promise<void> {
     doc.write(html);
     doc.close();
 
-    const tryPrint = () => {
+    const tryPrint = async () => {
       try {
-        if (iframe.contentWindow) {
+        if (!iframe.contentWindow) {
+          throw new Error("نافذة الطباعة غير متاحة");
+        }
+        const n = Math.max(1, copies);
+        for (let i = 0; i < n; i++) {
           iframe.contentWindow.focus();
           iframe.contentWindow.print();
+          if (i < n - 1) await new Promise((r) => setTimeout(r, 800));
         }
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
-        try { document.body.removeChild(iframe); } catch {}
+        cleanup();
         resolve();
-      }, 500);
+      } catch (e) {
+        cleanup();
+        reject(new Error(`فشلت الطباعة (${title}): ${e}`));
+      }
     };
 
-    const imgCount = doc.images ? doc.images.length : 0;
-    if (imgCount === 0) {
-      setTimeout(tryPrint, 350);
-    } else {
-      let loaded = 0;
-      const onImg = () => {
-        loaded++;
-        if (loaded >= imgCount) tryPrint();
-      };
-      Array.from(doc.images).forEach((img) => {
-        if (img.complete) onImg();
-        else {
-          img.addEventListener("load", onImg);
-          img.addEventListener("error", onImg);
-        }
-      });
-      setTimeout(tryPrint, 2500);
-    }
+    void waitForImages(doc, 2500).then(tryPrint);
   });
 }
 
@@ -596,10 +864,25 @@ export interface ThermalReceiptData {
   notes?: string;
 }
 
-export function generateThermalReceiptHTML(
+/** توليد QR محلياً (بدون إنترنت) — يعيد data URL جاهزة للدمج في HTML */
+async function localQrDataUrl(text: string, sizePx: number, ecc?: string): Promise<string> {
+  try {
+    const QRCode = (await import("qrcode")).default;
+    return await QRCode.toDataURL(text, {
+      width: Math.max(64, Math.round(sizePx)),
+      margin: 1,
+      errorCorrectionLevel: (ecc as "L" | "M" | "Q" | "H") || "M",
+      color: { dark: "#000000", light: "#ffffff" },
+    });
+  } catch {
+    return "";
+  }
+}
+
+export async function generateThermalReceiptHTML(
   data: ThermalReceiptData,
   width: "58mm" | "80mm"
-): string {
+): Promise<string> {
   const settings = getProfessionalPrintSettings();
   const thermal = settings.thermalConfig;
   const company = settings.companyInfo;
@@ -636,8 +919,9 @@ export function generateThermalReceiptHTML(
 
   const qrBlock =
     thermal.printQR && data.qrData
-      ? `<div style="text-align:center;margin:10px 0;"><img alt="QR" src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&margin=2&data=${encodeURIComponent(
-          data.qrData
+      ? `<div style="text-align:center;margin:10px 0;"><img alt="QR" src="${await localQrDataUrl(
+          data.qrData,
+          120
         )}" style="width:120px;height:120px;image-rendering:pixelated;" /></div>`
       : "";
 
@@ -711,6 +995,301 @@ export function generateThermalReceiptHTML(
   return html;
 }
 
+// ===== القالب الموحد للفواتير الحرارية/المصممة (المصدر الوحيد) =====
+// استُخرج من قالب نقطة البيع (أكمل القوالب) ليستخدمه كل المسارات:
+// POS + سجل المبيعات + المعاملات الإلكترونية + زر الطباعة الاحترافي.
+// ملاحظة: بدون خطوط Google عن بُعد — يعتمد على خطوط النظام المحلية.
+
+export interface StyledReceiptItem {
+  name: string;
+  quantity: number | string;
+  price: number | string;
+  total: number | string;
+}
+
+export interface StyledReceiptData {
+  paper?: string; // "58mm" | "80mm" | "A5" | "A4"
+  theme?: "sale" | "return";
+  storeName?: string;
+  phone?: string;
+  address?: string;
+  currency?: string;
+  docTitle?: string;
+  invoiceNo: string | number;
+  date: string;
+  customerName?: string | null;
+  paymentMethod?: string | null;
+  employeeName?: string | null;
+  items: StyledReceiptItem[];
+  total: number;
+  discount?: number;
+  additional?: number;
+  netTotal: number;
+  footerText?: string | null;
+  thankYouText?: string;
+  logo?: string;
+}
+
+export interface ReceiptDisplay {
+  fontSize: number;
+  align: string;
+  showDate: boolean;
+  showCustomer: boolean;
+  showPayment: boolean;
+  showEmployee: boolean;
+  thankYouText: string;
+}
+
+/** إعدادات عرض الإيصال (مخزن الإيصال داخل tabarak_pro_print_settings.receipt) */
+export function getReceiptDisplay(): ReceiptDisplay {
+  const pro = getProfessionalPrintSettings() as ProfessionalPrintSettings & {
+    receipt?: Record<string, unknown>;
+  };
+  const r = pro.receipt || {};
+  const num = (v: unknown, d: number) =>
+    typeof v === "number" && Number.isFinite(v) ? v : d;
+  return {
+    fontSize: num(r.receiptFontSize, pro.thermalConfig?.fontSize || 10),
+    align: typeof r.receiptHeaderAlign === "string" ? r.receiptHeaderAlign : "center",
+    showDate: r.receiptShowDate !== false,
+    showCustomer: r.receiptShowCustomer !== false,
+    showPayment: r.receiptShowPayment !== false,
+    showEmployee: r.receiptShowEmployee !== false,
+    thankYouText:
+      typeof r.receiptThankYouText === "string" && r.receiptThankYouText
+        ? r.receiptThankYouText
+        : pro.footerConfig?.thankYouText || "شكراً لاختياركم!",
+  };
+}
+
+function paymentLabel(method?: string | null): string {
+  switch (method) {
+    case "cash":
+      return "💵 نقدي";
+    case "card":
+      return "💳 شبكة";
+    case "card_visa":
+      return "💳 فيزا";
+    case "card_wallet":
+      return "📱 محفظة";
+    default:
+      return method || "";
+  }
+}
+
+export function generateStyledReceiptHTML(data: StyledReceiptData): string {
+  const pro = getProfessionalPrintSettings();
+  const disp = getReceiptDisplay();
+  const paper = data.paper || "80mm";
+  const isThermal = paper === "58mm" || paper === "80mm";
+  const bodyWidth =
+    paper === "58mm" ? "58mm" : paper === "80mm" ? "80mm" : paper === "A5" ? "148mm" : "210mm";
+  // Chromium يتجاهل `size: 80mm auto` ويحول الورق إلى Letter، لذا نحدد الطول صراحةً.
+  const pageHeight = isThermal ? "400mm" : paper === "A5" ? "210mm" : "297mm";
+
+  const fontSize = disp.fontSize || 10;
+  const align = disp.align || "center";
+  const isReturn = data.theme === "return";
+  const accent = isReturn ? "#dc2626" : "#0f3460";
+  const tint = isReturn ? "#fef2f2" : "#f8f9fc";
+  const currency = data.currency || "ج.م";
+
+  const items = (data.items || [])
+    .filter((it) => !(Number(it.price) === 0 && !it.name))
+    .map((it) => {
+      const name = String(it.name || "").substring(0, isThermal ? 18 : 35);
+      return `<tr>
+          <td style="padding:3px 0;border-bottom:1px solid #eee">${escapeHtml(name)}</td>
+          <td style="padding:3px 4px;border-bottom:1px solid #eee;text-align:center">${escapeHtml(String(it.quantity))}</td>
+          <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center">${Number(it.price).toFixed(2)}</td>
+          <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center;font-weight:700">${Number(it.total).toFixed(2)}</td>
+        </tr>`;
+    })
+    .join("");
+
+  const pad = isThermal ? "4mm" : "12mm";
+  const headerSize = isThermal ? fontSize + 6 : fontSize + 12;
+  const titleSize = isThermal ? fontSize + 2 : fontSize + 5;
+  const logo = data.logo !== undefined ? data.logo : pro.companyInfo?.logo || "";
+  const storeName = data.storeName || pro.companyInfo?.nameAr || "تبارك";
+  const phone = data.phone ?? pro.companyInfo?.phone ?? "";
+  const address = data.address ?? pro.companyInfo?.address ?? "";
+  const thankYou = data.thankYouText || disp.thankYouText;
+  const payMethod = paymentLabel(data.paymentMethod);
+
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  @page { size: ${bodyWidth} ${pageHeight}; margin: ${isThermal ? "2mm" : "8mm"}; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: 'Segoe UI', 'Cairo', Tahoma, Arial, sans-serif;
+    font-size: ${isThermal ? fontSize : fontSize + 1}px;
+    width: ${bodyWidth};
+    margin: 0 auto;
+    padding: ${pad};
+    direction: rtl;
+    color: #1a1a2e;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    line-height: 1.5;
+  }
+  .invoice-box {
+    border: ${isThermal ? "none" : `2px solid ${accent}`};
+    border-radius: ${isThermal ? "0" : "12px"};
+    padding: ${isThermal ? "2mm" : "8mm"};
+    background: #fff;
+  }
+  .header { text-align: ${align}; margin-bottom: ${isThermal ? "2mm" : "5mm"}; }
+  .store-name {
+    font-size: ${headerSize}px;
+    font-weight: 800;
+    color: ${accent};
+    letter-spacing: 1px;
+    margin-bottom: 2mm;
+  }
+  .store-info { font-size: ${isThermal ? fontSize - 2 : fontSize}px; color: #555; line-height: 1.6; }
+  .divider { border: none; border-top: 2px solid ${accent}; margin: ${isThermal ? "2mm" : "4mm"} 0; }
+  .divider-dashed { border: none; border-top: 1px dashed #ccc; margin: ${isThermal ? "1.5mm" : "3mm"} 0; }
+  .doc-badge {
+    display: inline-block;
+    background: ${accent};
+    color: #fff;
+    padding: ${isThermal ? "1mm 3mm" : "2mm 6mm"};
+    border-radius: 6px;
+    font-size: ${titleSize}px;
+    font-weight: 700;
+    margin: ${isThermal ? "1mm 0" : "2mm 0"};
+    letter-spacing: 0.5px;
+  }
+  .meta-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: ${isThermal ? "1mm" : "2mm"};
+    margin: ${isThermal ? "2mm" : "4mm"} 0;
+    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
+  }
+  .meta-item { display: flex; flex-direction: column; }
+  .meta-label { font-size: ${isThermal ? fontSize - 3 : fontSize - 2}px; color: #888; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+  .meta-value { font-weight: 700; color: #1a1a2e; }
+  .items-table { width: 100%; border-collapse: collapse; margin: ${isThermal ? "2mm" : "4mm"} 0; font-size: ${isThermal ? fontSize - 1 : fontSize}px; }
+  .items-table thead th {
+    background: ${accent};
+    color: #fff;
+    padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"};
+    font-weight: 700;
+    font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px;
+    text-align: center;
+  }
+  .items-table tbody tr:nth-child(even) { background: ${tint}; }
+  .items-table td { padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"}; border-bottom: 1px solid #eee; }
+  .totals-box {
+    margin: ${isThermal ? "2mm" : "5mm"} 0;
+    background: ${tint};
+    border-radius: ${isThermal ? "0" : "8px"};
+    padding: ${isThermal ? "2mm" : "4mm"};
+  }
+  .total-row { display: flex; justify-content: space-between; padding: ${isThermal ? "0.8mm" : "1.5mm"} 0; font-size: ${isThermal ? fontSize - 1 : fontSize}px; }
+  .total-row.grand {
+    font-weight: 800;
+    font-size: ${isThermal ? fontSize + 2 : fontSize + 4}px;
+    color: ${accent};
+    border-top: 2px solid ${accent};
+    padding-top: ${isThermal ? "2mm" : "3mm"};
+    margin-top: ${isThermal ? "1mm" : "2mm"};
+  }
+  .payment-badge {
+    display: inline-block;
+    background: ${isReturn ? "#fef2f2" : "#e8f5e9"};
+    color: ${isReturn ? "#c62828" : "#2e7d32"};
+    padding: ${isThermal ? "1mm 2mm" : "1.5mm 4mm"};
+    border-radius: 4px;
+    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
+    font-weight: 600;
+  }
+  .footer { text-align: center; margin-top: ${isThermal ? "3mm" : "6mm"}; }
+  .footer-line { font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px; color: #888; margin: 1mm 0; }
+  .thank-you { font-size: ${isThermal ? fontSize : fontSize + 2}px; font-weight: 800; color: ${accent}; margin-top: 2mm; }
+  @media print {
+    body { width: ${bodyWidth}; margin: 0; padding: ${isThermal ? "2mm" : "8mm"}; }
+    .invoice-box { border: none; }
+  }
+</style></head><body>
+
+<div class="invoice-box">
+  <div class="header">
+    ${logo ? `<img src="${escapeAttr(logo)}" alt="logo" style="max-width:${isThermal ? "30mm" : "40mm"};max-height:${isThermal ? "15mm" : "25mm"};object-fit:contain;margin:0 auto ${isThermal ? "1mm" : "3mm"};display:block;" />` : ""}
+    <div class="store-name">${escapeHtml(storeName)}</div>
+    <div class="store-info">
+      ${phone ? `📞 ${escapeHtml(String(phone))}` : ""}
+      ${phone && address ? " | " : ""}
+      ${address ? `📍 ${escapeHtml(String(address))}` : ""}
+    </div>
+  </div>
+
+  <hr class="divider">
+
+  <div style="text-align:center">
+    <span class="doc-badge">${escapeHtml(data.docTitle || (isReturn ? "مردود" : "فاتورة بيع"))}</span>
+  </div>
+
+  <div class="meta-grid">
+    <div class="meta-item">
+      <span class="meta-label">رقم الفاتورة</span>
+      <span class="meta-value">#${escapeHtml(String(data.invoiceNo))}</span>
+    </div>
+    ${disp.showDate ? `<div class="meta-item">
+      <span class="meta-label">التاريخ</span>
+      <span class="meta-value">${escapeHtml(String(data.date))}</span>
+    </div>` : ""}
+    ${disp.showCustomer ? `<div class="meta-item">
+      <span class="meta-label">العميل</span>
+      <span class="meta-value">${escapeHtml(String(data.customerName || "نقدي"))}</span>
+    </div>` : ""}
+    ${disp.showPayment && payMethod ? `<div class="meta-item">
+      <span class="meta-label">طريقة الدفع</span>
+      <span class="meta-value">${escapeHtml(payMethod)}</span>
+    </div>` : ""}
+    ${disp.showEmployee && data.employeeName ? `<div class="meta-item">
+      <span class="meta-label">الموظف</span>
+      <span class="meta-value">${escapeHtml(String(data.employeeName))}</span>
+    </div>` : ""}
+  </div>
+
+  <hr class="divider-dashed">
+
+  <table class="items-table">
+    <thead><tr>
+      <th style="text-align:right;${isThermal ? "" : "width:45%"}">الصنف</th>
+      <th style="width:15%">الكمية</th>
+      <th style="width:17%">السعر</th>
+      <th style="width:18%">الإجمالي</th>
+    </tr></thead>
+    <tbody>${items}</tbody>
+  </table>
+
+  <div class="totals-box">
+    <div class="total-row"><span>المجموع الفرعي</span><span>${Number(data.total).toFixed(2)}</span></div>
+    ${(data.discount || 0) > 0 ? `<div class="total-row" style="color:#c62828"><span>الخصم</span><span>-${Number(data.discount).toFixed(2)}</span></div>` : ""}
+    ${(data.additional || 0) > 0 ? `<div class="total-row" style="color:#2e7d32"><span>إضافي</span><span>+${Number(data.additional).toFixed(2)}</span></div>` : ""}
+    <div class="total-row grand"><span>الصافي</span><span>${Number(data.netTotal).toFixed(2)} ${escapeHtml(currency)}</span></div>
+  </div>
+
+  ${disp.showPayment && payMethod ? `<div style="text-align:center;margin:2mm 0">
+    <span class="payment-badge">${escapeHtml(payMethod)}</span>
+  </div>` : ""}
+
+  <hr class="divider-dashed">
+
+  <div class="footer">
+    ${data.footerText ? `<div class="footer-line">${escapeHtml(String(data.footerText))}</div>` : ""}
+    <div class="thank-you">${escapeHtml(thankYou)}</div>
+  </div>
+</div>
+
+</body></html>`;
+}
+
 export interface A4InvoiceData {
   storeName?: string;
   storeNameEn?: string;
@@ -762,7 +1341,7 @@ export interface A4InvoiceData {
   qrData?: string;
 }
 
-export function generateA4InvoiceHTML(data: A4InvoiceData): string {
+export async function generateA4InvoiceHTML(data: A4InvoiceData): Promise<string> {
   const settings = getProfessionalPrintSettings();
   const company = settings.companyInfo;
   const hc = settings.headerConfig;
@@ -811,9 +1390,11 @@ export function generateA4InvoiceHTML(data: A4InvoiceData): string {
   const qrBlock =
     settings.qrConfig.enabled && data.qrData
       ? `<div style="text-align:center;margin-top:10px;">
-          <img alt="QR" src="https://api.qrserver.com/v1/create-qr-code/?size=${settings.qrConfig.size}x${
-            settings.qrConfig.size
-          }&margin=2&ecc=${settings.qrConfig.errorCorrection}&data=${encodeURIComponent(data.qrData)}"
+          <img alt="QR" src="${await localQrDataUrl(
+            data.qrData,
+            settings.qrConfig.size,
+            settings.qrConfig.errorCorrection
+          )}"
           style="width:${settings.qrConfig.size}px;height:${settings.qrConfig.size}px;" />
         </div>`
       : "";
@@ -1051,339 +1632,6 @@ export function generateA4InvoiceHTML(data: A4InvoiceData): string {
   return html;
 }
 
-export interface BarcodeLabel {
-  name: string;
-  barcode: string;
-  price?: number | string;
-  sku?: string;
-  quantity?: number;
-}
-
-export function generateBarcodeLabelsHTML(
-  labels: BarcodeLabel[],
-  customConfig?: Partial<BarcodeConfig>
-): string {
-  const settings = getProfessionalPrintSettings();
-  const config = { ...settings.barcodeConfig, ...(customConfig || {}) };
-  const {
-    widthMm,
-    heightMm,
-    fontSize,
-    showName,
-    showPrice,
-    showBarcode,
-    showSku,
-    columnsPerRow,
-    labelGap,
-    pageMargin,
-    fontFamily,
-    border,
-    barcodeType,
-  } = config;
-
-  const labelCards = labels.flatMap((lbl) => {
-    const qty = Math.max(1, lbl.quantity || 1);
-    const cards: string[] = [];
-    for (let i = 0; i < qty; i++) {
-      const bcSrc =
-        barcodeType === "QR_CODE"
-          ? `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=0&data=${encodeURIComponent(
-              lbl.barcode
-            )}`
-          : `https://bwipjs-api.metafloor.com/?bcid=${
-              barcodeType === "EAN13" ? "ean13" : "code128"
-            }&text=${encodeURIComponent(lbl.barcode)}&scale=2&height=10&includetext=false&backgroundcolor=ffffff&barcolor=000000`;
-      const borderStyle = border ? `1px solid #000;` : "none;";
-      const card = `<div style="
-        box-sizing:border-box;
-        width:${widthMm}mm;
-        height:${heightMm}mm;
-        margin:0 auto;
-        padding:1mm 1.5mm;
-        border:${borderStyle}
-        display:flex;
-        flex-direction:column;
-        justify-content:space-between;
-        align-items:stretch;
-        overflow:hidden;
-        font-family:${fontFamily};
-        font-size:${fontSize}px;
-        line-height:1.15;
-        color:#000;
-        direction:rtl;
-        text-align:center;
-        background:#fff;
-      ">
-        ${
-          showName
-            ? `<div style="font-weight:600;font-size:${Math.max(
-                8,
-                fontSize - 1
-              )}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(
-                lbl.name
-              )}</div>`
-            : ""
-        }
-        ${
-          showSku && lbl.sku
-            ? `<div style="font-size:${Math.max(7, fontSize - 3)}px;color:#333;">SKU: ${escapeHtml(
-                lbl.sku
-              )}</div>`
-            : ""
-        }
-        ${
-          showBarcode
-            ? `<div style="flex:1;display:flex;align-items:center;justify-content:center;min-height:0;">
-                <img src="${bcSrc}" alt="${escapeAttr(lbl.barcode)}" style="
-                  ${
-                    barcodeType === "QR_CODE"
-                      ? `width:${Math.min(heightMm * 0.6, widthMm * 0.6)}mm;height:${Math.min(
-                          heightMm * 0.6,
-                          widthMm * 0.6
-                        )}mm;`
-                      : `max-width:95%;max-height:${Math.max(8, heightMm * 0.55)}mm;`
-                  }
-                  display:block;image-rendering:pixelated;
-                " />
-              </div>
-              <div style="font-family:'Courier New',monospace;font-size:${Math.max(
-                7,
-                fontSize - 3
-              )}px;letter-spacing:1px;">${escapeHtml(lbl.barcode)}</div>`
-            : ""
-        }
-        ${
-          showPrice && lbl.price !== undefined
-            ? `<div style="font-weight:700;font-size:${fontSize + 1}px;color:#000;margin-top:1px;">${formatCurrency(
-                String(lbl.price) as any,
-                getProfessionalPrintSettings().companyInfo?.nameAr
-                  ? "ج.م"
-                  : "EGP"
-              )}</div>`
-            : ""
-        }
-      </div>`;
-      cards.push(card);
-    }
-    return cards;
-  });
-
-  const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8">
-    <title>Barcode Labels</title>
-    <style>
-      @page {
-        size: A4;
-        margin: ${pageMargin}mm;
-      }
-      * { box-sizing: border-box; }
-      html, body { margin:0; padding:0; direction:rtl; }
-      body {
-        font-family: ${fontFamily};
-        background:#fff;
-        -webkit-print-color-adjust:exact;
-        print-color-adjust:exact;
-      }
-      .sheet {
-        display:grid;
-        grid-template-columns: repeat(${columnsPerRow}, 1fr);
-        gap: ${labelGap}mm;
-        padding: 0;
-      }
-      .cell {
-        display:flex;
-        align-items:center;
-        justify-content:center;
-        width: 100%;
-      }
-      @media print {
-        body { margin: 0; }
-        .page-break { page-break-after: always; }
-      }
-    </style></head><body>
-    <div class="sheet">
-      ${labelCards
-        .map((c) => `<div class="cell">${c}</div>`)
-        .join("")}
-    </div>
-    </body></html>`;
-  return html;
-}
-
-export interface StatementTransaction {
-  date: string;
-  reference?: string;
-  description: string;
-  debit?: number;
-  credit?: number;
-  balance: number;
-  notes?: string;
-}
-
-export interface StatementData {
-  docTitle: string;
-  partyType: "customer" | "supplier";
-  partyName: string;
-  partyPhone?: string;
-  partyAddress?: string;
-  partyTaxNumber?: string;
-  fromDate: string;
-  toDate: string;
-  openingBalance: number;
-  totalDebit: number;
-  totalCredit: number;
-  closingBalance: number;
-  currency: string;
-  transactions: StatementTransaction[];
-  preparedBy?: string;
-  reviewedBy?: string;
-  approvedBy?: string;
-}
-
-export function generateStatementHTML(data: StatementData): string {
-  const settings = getProfessionalPrintSettings();
-  const company = settings.companyInfo;
-  const docCfg = settings.documents[data.partyType === "customer" ? "customer_statement" : "supplier_statement"];
-  const colors = docCfg.colors;
-  const font = docCfg.font;
-
-  const rows = data.transactions.map((t, idx) => {
-    const balClass =
-      t.balance > 0 ? "color:#b91c1c;" : t.balance < 0 ? "color:#047857;" : "";
-    return `<tr>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:center;">${idx + 1}</td>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:center;">${escapeHtml(
-        t.date
-      )}</td>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:center;">${escapeHtml(
-        t.reference || "-"
-      )}</td>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:right;">${escapeHtml(
-        t.description
-      )}${t.notes ? `<div style="font-size:11px;color:${colors.muted};">${escapeHtml(t.notes)}</div>` : ""}</td>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:center;font-weight:600;color:#b91c1c;">${
-        t.debit !== undefined ? formatCurrency(t.debit, data.currency) : "-"
-      }</td>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:center;font-weight:600;color:#047857;">${
-        t.credit !== undefined ? formatCurrency(t.credit, data.currency) : "-"
-      }</td>
-      <td style="padding:7px 6px;border:1px solid ${colors.border};text-align:center;font-weight:700;${balClass}">${formatCurrency(
-        t.balance,
-        data.currency
-      )}</td>
-    </tr>`;
-  });
-
-  const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8">
-    <title>${escapeHtml(data.docTitle)}</title>
-    <style>
-      @page { size: A4 ${docCfg.orientation}; margin: ${docCfg.margins.top}mm ${docCfg.margins.right}mm ${docCfg.margins.bottom}mm ${docCfg.margins.left}mm; }
-      * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      html, body { margin:0; padding:0; direction:rtl; }
-      body { font-family: ${font.family}; font-size: ${font.bodySize}px; color:${colors.text}; line-height:1.5; }
-      .hdr { display:flex; justify-content:space-between; align-items:center; gap:14px; padding-bottom:12px; border-bottom:2px solid ${colors.primary}; margin-bottom:18px; }
-      .logo { max-height:70px; }
-      .company { text-align:center; flex:1; }
-      .company .name { font-size:${font.headerSize}px; font-weight:700; color:${colors.primary}; }
-      .company .meta { font-size:12px; color:${colors.muted}; margin-top:4px; }
-      .doc-title-box { text-align:left; }
-      .doc-title-box .t { font-size:${font.headerSize + 2}px; font-weight:800; color:#fff; background:${colors.headerBg}; padding:8px 16px; border-radius:4px; display:inline-block; }
-      .range { margin-top:6px; font-size:13px; color:${colors.text}; }
-      .party-card { border:1px solid ${colors.border}; border-radius:6px; padding:10px 14px; background:#fafafa; margin-bottom:14px; display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
-      .party-card h4 { margin:0 0 4px; font-size:13px; color:${colors.primary}; }
-      .summary { display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:16px; }
-      .sum-card { padding:10px 12px; border-radius:6px; color:#fff; text-align:center; }
-      .sum-card .label { font-size:12px; opacity:0.9; }
-      .sum-card .value { font-size:18px; font-weight:800; margin-top:2px; }
-      .tbl { width:100%; border-collapse:collapse; font-size:13px; }
-      .tbl thead th { background:${colors.headerBg}; color:${colors.headerText}; padding:9px 6px; font-weight:600; text-align:center; border:1px solid ${colors.primary}; }
-      .signatures { display:grid; grid-template-columns:repeat(3, 1fr); gap:16px; margin-top:28px; }
-      .sig-block { text-align:center; }
-      .sig-line { display:inline-block; border-top:1px solid ${colors.border}; min-width:180px; padding-top:8px; color:${colors.muted}; font-size:12px; }
-      .footer { margin-top:18px; padding-top:10px; border-top:1px solid ${colors.border}; font-size:11px; color:${colors.muted}; display:flex; justify-content:space-between; }
-      @media print { body { margin:0; } }
-    </style></head><body>
-    <div class="hdr">
-      ${company.logo ? `<img class="logo" src="${escapeAttr(company.logo)}" alt="logo"/>` : `<div></div>`}
-      <div class="company">
-        <div class="name">${escapeHtml(company.nameAr)}</div>
-        <div class="meta">${escapeHtml(company.address || "")} | ${escapeHtml(company.phone || "")} | الضريبي: ${escapeHtml(company.taxNumber || "-")}</div>
-      </div>
-      <div class="doc-title-box">
-        <div class="t">${escapeHtml(data.docTitle)}</div>
-        <div class="range">الفترة: <strong>${escapeHtml(data.fromDate)}</strong> ← <strong>${escapeHtml(data.toDate)}</strong></div>
-      </div>
-    </div>
-
-    <div class="party-card">
-      <div>
-        <h4>${data.partyType === "customer" ? "بيانات العميل" : "بيانات المورد"}</h4>
-        <div><strong>الاسم:</strong> ${escapeHtml(data.partyName)}</div>
-        ${data.partyPhone ? `<div><strong>الهاتف:</strong> ${escapeHtml(data.partyPhone)}</div>` : ""}
-        ${data.partyAddress ? `<div><strong>العنوان:</strong> ${escapeHtml(data.partyAddress)}</div>` : ""}
-        ${data.partyTaxNumber ? `<div><strong>الرقم الضريبي:</strong> ${escapeHtml(data.partyTaxNumber)}</div>` : ""}
-      </div>
-      <div style="display:flex;align-items:center;justify-content:center;">
-        <div style="text-align:center;">
-          <div style="font-size:12px;color:${colors.muted};">تاريخ الطباعة</div>
-          <div style="font-weight:600;">${formatDate(new Date().toISOString())}</div>
-        </div>
-      </div>
-      <div style="text-align:left;">
-        <div style="font-size:12px;color:${colors.muted};">العملة</div>
-        <div style="font-weight:700;font-size:16px;">${escapeHtml(data.currency)}</div>
-      </div>
-    </div>
-
-    <div class="summary">
-      <div class="sum-card" style="background:#4b5563;">
-        <div class="label">الرصيد الافتتاحي</div>
-        <div class="value">${formatCurrency(data.openingBalance, data.currency)}</div>
-      </div>
-      <div class="sum-card" style="background:#b91c1c;">
-        <div class="label">إجمالي المدين (مدى)</div>
-        <div class="value">${formatCurrency(data.totalDebit, data.currency)}</div>
-      </div>
-      <div class="sum-card" style="background:#047857;">
-        <div class="label">إجمالي الدائن (سداد)</div>
-        <div class="value">${formatCurrency(data.totalCredit, data.currency)}</div>
-      </div>
-      <div class="sum-card" style="background:${colors.primary};">
-        <div class="label">الرصيد الختامي</div>
-        <div class="value">${formatCurrency(data.closingBalance, data.currency)}</div>
-      </div>
-    </div>
-
-    <table class="tbl">
-      <thead>
-        <tr>
-          <th style="width:5%;">م</th>
-          <th style="width:12%;">التاريخ</th>
-          <th style="width:13%;">المرجع</th>
-          <th>البيان</th>
-          <th style="width:13%;">مدين</th>
-          <th style="width:13%;">دائن</th>
-          <th style="width:13%;">الرصيد</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rows.length ? rows.join("") : `<tr><td colspan="7" style="padding:20px;text-align:center;color:${colors.muted};border:1px solid ${colors.border};">لا توجد معاملات في الفترة المحددة</td></tr>`}
-      </tbody>
-    </table>
-
-    <div class="signatures">
-      <div class="sig-block"><div class="sig-line">${escapeHtml(data.preparedBy || "أعدها / Prepared by")}</div></div>
-      <div class="sig-block"><div class="sig-line">${escapeHtml(data.reviewedBy || "راجعها / Reviewed by")}</div></div>
-      <div class="sig-block"><div class="sig-line">${escapeHtml(data.approvedBy || "اعتمدها / Approved by")}</div></div>
-    </div>
-
-    <div class="footer">
-      <div>نظام إدارة تبارك المحترف</div>
-      <div>🙏 ${escapeHtml(settings.footerConfig.thankYouText)}</div>
-      <div>صفحة 1 / 1</div>
-    </div>
-    </body></html>`;
-  return html;
-}
 
 export function formatCurrency(amount: number | string, currency: string): string {
   const n = typeof amount === "number" ? amount : parseFloat(String(amount).replace(/[^\d.-]/g, "")) || 0;

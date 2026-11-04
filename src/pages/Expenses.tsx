@@ -9,6 +9,7 @@ import {
   today,
   useToast,
 } from "../components/ui";
+import { t } from "../i18n";
 import type { Expense } from "../types";
 
 const CATEGORIES = [
@@ -87,7 +88,10 @@ export function Expenses() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>المصروفات</h1>
+        <div className="page-head-main">
+          <h1>المصروفات</h1>
+          <p className="page-sub">{t("pageSubExpenses")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"
@@ -125,7 +129,7 @@ export function Expenses() {
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={5} className="empty">جارٍ التحميل...</td>
+                <td colSpan={5} className="empty empty-loading">جارٍ التحميل...</td>
               </tr>
             )}
             {!loading && expenses.length === 0 && (

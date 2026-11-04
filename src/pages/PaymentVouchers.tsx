@@ -143,7 +143,10 @@ export function PaymentVouchers() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>{t("paymentVouchersTitle")}</h1>
+        <div className="page-head-main">
+          <h1>{t("paymentVouchersTitle")}</h1>
+          <p className="page-sub">{t("pageSubPayments")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"

@@ -10,7 +10,7 @@ import { t } from "../i18n";
 import { useColorTheme, THEME_PRESETS } from "../hooks/useColorTheme";
 import { useTheme } from "../hooks/useTheme";
 import PrintSettingsCard from "../components/PrintSettingsCard";
-import { getProfessionalPrintSettings, saveProfessionalPrintSettings, type ProfessionalPrintSettings, listAvailablePrinters } from "../utils/printSystem";
+import { getProfessionalPrintSettings, type ProfessionalPrintSettings, listAvailablePrinters } from "../utils/printSystem";
 
 const ACCOUNTS_KEY = "tabarak_accounts";
 
@@ -1354,10 +1354,7 @@ export function SettingsPage() {
         return (
           <PrintSettingsCard
             settings={proPrintSettings}
-            onSettingsChange={(newSettings) => {
-              setProPrintSettings(newSettings);
-              saveProfessionalPrintSettings(newSettings);
-            }}
+            onSettingsChange={setProPrintSettings}
             availablePrinters={availablePrinters}
             onPrintersRefresh={async () => {
               const printers = await listAvailablePrinters().catch(() => [] as string[]);

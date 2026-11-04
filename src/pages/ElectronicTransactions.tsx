@@ -4,6 +4,7 @@ import { money, useToast, confirmDialog } from "../components/ui";
 import { t } from "../i18n";
 import type { Sale } from "../types";
 import { getPrintSettings } from "../utils/directPrint";
+import { generateStyledReceiptHTML } from "../utils/printSystem";
 import PrintPreview from "../components/PrintPreview";
 
 const ELECTRONIC_LABELS: Record<string, string> = {
@@ -55,44 +56,34 @@ export function ElectronicTransactions({ onBack, onViewSale }: { onBack: () => v
     onViewSale?.(id);
   };
 
+  const generateSaleHtml = (sale: Sale, paper?: string) => {
+    const size = paper || getPrintSettings().receiptPrinter || "80mm";
+    return generateStyledReceiptHTML({
+      paper: size,
+      theme: "sale",
+      docTitle: "فاتورة بيع",
+      invoiceNo: sale.invoice_no,
+      date: sale.date,
+      customerName: sale.customer_name,
+      paymentMethod: sale.payment_method,
+      items: (sale.items || []).map((it) => ({
+        name: it.product_name,
+        quantity: it.quantity,
+        price: it.sell_price,
+        total: it.total,
+      })),
+      total: sale.total ?? 0,
+      netTotal: sale.net_total,
+    });
+  };
+
   const handlePrint = async (id: number) => {
     try {
       const sale = await api.getSale(id);
-      const items = (sale.items || []).map((it: any) =>
-        `<tr><td>${it.product_name}</td><td>${it.quantity}</td><td>${Number(it.sell_price).toFixed(2)}</td><td>${Number(it.total).toFixed(2)}</td></tr>`
-      ).join("");
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-        body{font-family:'Cairo',Arial,sans-serif;text-align:center;padding:10px;font-size:12px}
-        table{width:100%;border-collapse:collapse;margin:8px 0}
-        th,td{border:1px solid #ddd;padding:4px 6px;font-size:11px}
-        th{background:#f5f5f5}
-      </style></head><body>
-        <h3 style="margin:0">📄 فاتورة ${sale.invoice_no}</h3>
-        <p style="margin:2px 0;color:#666">${sale.date} | ${sale.customer_name || "نقدي"} | ${ELECTRONIC_LABELS[sale.payment_method] || sale.payment_method}</p>
-        <table><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>المبلغ</th></tr></thead><tbody>${items}</tbody></table>
-        <p style="font-size:14px;font-weight:700">الإجمالي: ${Number(sale.net_total).toFixed(2)}</p>
-      </body></html>`;
-      setPrintPreview({ sale, html, title: sale.invoice_no });
+      setPrintPreview({ sale, html: generateSaleHtml(sale), title: sale.invoice_no });
     } catch (e) {
       notify(String(e), "error");
     }
-  };
-
-  const generateSaleHtml = (sale: Sale) => {
-    const items = (sale.items || []).map((it: any) =>
-      `<tr><td>${it.product_name}</td><td>${it.quantity}</td><td>${Number(it.sell_price).toFixed(2)}</td><td>${Number(it.total).toFixed(2)}</td></tr>`
-    ).join("");
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-      body{font-family:'Cairo',Arial,sans-serif;text-align:center;padding:10px;font-size:12px}
-      table{width:100%;border-collapse:collapse;margin:8px 0}
-      th,td{border:1px solid #ddd;padding:4px 6px;font-size:11px}
-      th{background:#f5f5f5}
-    </style></head><body>
-      <h3 style="margin:0">📄 فاتورة ${sale.invoice_no}</h3>
-      <p style="margin:2px 0;color:#666">${sale.date} | ${sale.customer_name || "نقدي"} | ${ELECTRONIC_LABELS[sale.payment_method] || sale.payment_method}</p>
-      <table><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>المبلغ</th></tr></thead><tbody>${items}</tbody></table>
-      <p style="font-size:14px;font-weight:700">الإجمالي: ${Number(sale.net_total).toFixed(2)}</p>
-    </body></html>`;
   };
 
   const totalAll = txns.reduce((s, tx) => s + tx.total, 0);
@@ -205,14 +196,15 @@ export function ElectronicTransactions({ onBack, onViewSale }: { onBack: () => v
           html={printPreview.html}
           title={printPreview.title}
           paperSize={getPrintSettings().receiptPrinter || "80mm"}
+          docType="sales_invoice"
           onClose={() => setPrintPreview(null)}
-          onPaperSizeChange={() => {
-            setPrintPreview({ ...printPreview, html: generateSaleHtml(printPreview.sale) });
+          onPaperSizeChange={(newSize) => {
+            setPrintPreview({ ...printPreview, html: generateSaleHtml(printPreview.sale, newSize) });
           }}
-          onPrint={async (printer, copiesCount) => {
+          onPrint={async (printer, copiesCount, outputHtml) => {
             try {
               const { invoke } = await import("@tauri-apps/api/core");
-              await invoke("print_html_direct", { htmlContent: printPreview.html, printerName: printer || "", copies: copiesCount || 1 });
+              await invoke("print_html_direct", { htmlContent: outputHtml, printerName: printer || "", copies: copiesCount || 1 });
               notify("تمت الطباعة بنجاح ✓", "success");
             } catch (e) { notify(String(e), "error"); }
             setPrintPreview(null);

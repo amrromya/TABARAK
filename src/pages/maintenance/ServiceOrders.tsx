@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
+import { printAppHtml } from "../../utils/printSystem";
 import { Modal, confirmDialog, money, useToast } from "../../components/ui";
 import {
   STATUS_COLORS,
@@ -138,19 +139,8 @@ export function ServiceOrders({
     }
   };
 
-  const printHtml = (html: string, width: string = "210mm", height: string = "297mm") => {
-    const frame = document.createElement("iframe");
-    frame.style.cssText = "position:fixed;left:-9999px;width:1px;height:1px;border:none";
-    document.body.appendChild(frame);
-    const doc = frame.contentDocument;
-    if (!doc) { document.body.removeChild(frame); return; }
-    doc.open();
-    doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:${width} ${height};margin:10mm} *{margin:0;padding:0;box-sizing:border-box} body{font-family:Arial,sans-serif;font-size:12px;color:#000}</style></head><body>${html}</body></html>`);
-    doc.close();
-    setTimeout(() => {
-      frame.contentWindow?.print();
-      setTimeout(() => document.body.removeChild(frame), 1000);
-    }, 300);
+  const printHtml = (html: string) => {
+    printAppHtml(html).catch((e) => notify(String(e), "error"));
   };
 
   const printReceipt = async (o: ServiceOrderSummary, e: React.MouseEvent) => {

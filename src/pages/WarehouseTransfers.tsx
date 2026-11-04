@@ -158,7 +158,10 @@ export function WarehouseTransfers() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>{t("warehouseTransfersTitle")}</h1>
+        <div className="page-head-main">
+          <h1>{t("warehouseTransfersTitle")}</h1>
+          <p className="page-sub">{t("pageSubTransfers")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"

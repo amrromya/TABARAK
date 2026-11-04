@@ -5,21 +5,7 @@ import { t } from "../i18n";
 import type { BestSeller, DailySalesRow, ProfitLoss, StockValue } from "../types";
 import { SalesReportPopup } from "../components/SalesReportPopup";
 import { PurchaseReportPopup } from "../components/PurchaseReportPopup";
-
-const printHtml = (html: string, width: string = "210mm", height: string = "297mm") => {
-  const frame = document.createElement("iframe");
-  frame.style.cssText = "position:fixed;left:-9999px;width:1px;height:1px;border:none";
-  document.body.appendChild(frame);
-  const doc = frame.contentDocument;
-  if (!doc) { document.body.removeChild(frame); return; }
-  doc.open();
-  doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:${width} ${height};margin:10mm} *{margin:0;padding:0;box-sizing:border-box} body{font-family:Arial,sans-serif;font-size:12px;color:#000}</style></head><body>${html}</body></html>`);
-  doc.close();
-  setTimeout(() => {
-    frame.contentWindow?.print();
-    setTimeout(() => document.body.removeChild(frame), 1000);
-  }, 300);
-};
+import { printAppHtml } from "../utils/printSystem";
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => {
@@ -115,7 +101,7 @@ export function Reports() {
       <table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>الإيراد</th></tr></thead>
       <tbody>${bestsellers.map((b,i) => `<tr><td>${i+1}</td><td style="font-weight:700">${b.product_name}</td><td>${qty(b.quantity)}</td><td>${money(b.revenue)}</td></tr>`).join("")}</tbody></table>` : ""}
       <div class="footer">تقرير نظام تبارك — ${new Date().toLocaleDateString("ar-EG")}</div></body></html>`;
-    printHtml(html);
+    printAppHtml(html).catch((e) => notify(String(e), "error"));
   };
 
   const handleExportPDF = async () => {
@@ -213,7 +199,10 @@ export function Reports() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>📈 {t("reports")}</h1>
+        <div className="page-head-main">
+          <h1>📈 {t("reports")}</h1>
+          <p className="page-sub">{t("pageSubReports")}</p>
+        </div>
         <div className="head-actions">
           <button className="btn sm" onClick={handlePrint}>🖨️ {t("print")}</button>
           <button className="btn sm primary" onClick={handleExportPDF}>📥 {t("exportPDF")}</button>

@@ -54,7 +54,7 @@ export function ProductMovements({
   return (
     <Modal title={`حركة الصنف: ${product.name}`} onClose={onClose} width="820px">
       {loading ? (
-        <div className="empty">جارٍ التحميل...</div>
+        <div className="empty empty-loading">جارٍ التحميل...</div>
       ) : movements.length === 0 ? (
         <div className="empty">لا توجد حركات مسجلة لهذا الصنف.</div>
       ) : (

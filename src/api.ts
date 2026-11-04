@@ -425,6 +425,8 @@ export const api = {
   // الطابعات
   listPrinters: () =>
     invoke<string[]>("list_printers"),
+  getDefaultPrinter: () =>
+    invoke<string>("get_default_printer"),
   printTurnNumber: (number: number, storeName: string, createdAt: string, printerName: string) =>
     invoke<void>("print_turn_number", { number, storeName, createdAt, printerName }),
   printSaleReceipt: (params: {
@@ -443,6 +445,8 @@ export const api = {
   }) => invoke<void>("print_barcode_label", params),
   testPrint: (printerName: string, paperSize: string) =>
     invoke<void>("test_print", { printerName, paperSize }),
+  printHtmlDirect: (htmlContent: string, printerName: string, copies: number) =>
+    invoke<void>("print_html_direct", { htmlContent, printerName, copies }),
 
   // البحث في الصيانة
   searchServiceOrders: (query: string) =>

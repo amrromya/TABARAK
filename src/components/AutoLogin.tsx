@@ -53,13 +53,20 @@ export function AutoLogin({ onLogin }: { onLogin: (account: Account) => void }) 
 
   if (loading) {
     return (
-      <div className="splash">
+      <div className="splash splash-compact">
+        <div className="splash-orb splash-orb-1" />
+        <div className="splash-orb splash-orb-2" />
         <div className="splash-inner">
-          <div className="splash-loader">
-            <div className="splash-dot" />
-            <div className="splash-dot" />
-            <div className="splash-dot" />
+          <div className="splash-logo-wrap">
+            <div className="splash-logo-ring" />
+            <div className="splash-logo">
+              <img src="/app.png" alt="تبارك" className="splash-logo-img" />
+            </div>
           </div>
+          <div className="splash-progress">
+            <div className="splash-progress-bar" />
+          </div>
+          <p className="splash-status">جاري التحقق…</p>
         </div>
       </div>
     );

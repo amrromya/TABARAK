@@ -69,7 +69,12 @@ export default function AuditLog() {
 
   return (
     <div style={{ padding: 24, maxWidth: 1200, margin: "0 auto" }}>
-      <h2 style={{ marginBottom: 20 }}>{t("auditLog") || "سجل التدقيق"}</h2>
+      <div className="page-head">
+        <div className="page-head-main">
+          <h1>{t("auditLog") || "سجل التدقيق"}</h1>
+          <p className="page-sub">{t("pageSubAudit")}</p>
+        </div>
+      </div>
 
       {/* Filters */}
       <div style={{ display: "flex", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>

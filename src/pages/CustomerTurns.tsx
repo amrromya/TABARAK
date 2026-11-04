@@ -93,7 +93,10 @@ export function CustomerTurns() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>🔄 {t("customerTurnsTitle")}</h1>
+        <div className="page-head-main">
+          <h1>🔄 {t("customerTurnsTitle")}</h1>
+          <p className="page-sub">{t("pageSubTurns")}</p>
+        </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16, marginBottom: 24 }}>

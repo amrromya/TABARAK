@@ -256,7 +256,10 @@ export function Employees() {
   return (
     <div className="page emp-page">
       <div className="page-head">
-        <h1>{t("employees")}</h1>
+        <div className="page-head-main">
+          <h1>{t("employees")}</h1>
+          <p className="page-sub">{t("pageSubEmployees")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"
@@ -336,7 +339,7 @@ export function Employees() {
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={8} className="empty">
+                <td colSpan={8} className="empty empty-loading">
                   {t("loading")}
                 </td>
               </tr>

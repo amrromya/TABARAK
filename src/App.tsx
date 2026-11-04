@@ -47,23 +47,40 @@ import AuditLog from "./pages/AuditLog";
 import type { Account } from "./types";
 import { api } from "./api";
 
-const NAV = [
-  { key: "dashboard", labelKey: "dashboard", icon: "🏠" },
-  { key: "inventory", labelKey: "inventory", icon: "📦" },
-  { key: "warehouses", labelKey: "warehouses", icon: "🏬" },
-  { key: "purchases", labelKey: "purchases", icon: "📦" },
-  { key: "suppliers", labelKey: "suppliers", icon: "🚚" },
-  { key: "customers", labelKey: "customers", icon: "🤝" },
-  { key: "employees", labelKey: "employees", icon: "👥" },
-  { key: "attendance", labelKey: "attendance", icon: "🕐" },
-  { key: "expenses", labelKey: "expenses", icon: "🧾" },
-  { key: "sales", labelKey: "sales", icon: "🧾" },
-  { key: "cash_register", labelKey: "cashRegister", icon: "🏧" },
-  { key: "customer_turns", labelKey: "customerTurns", icon: "🔄" },
-  { key: "reports", labelKey: "reports", icon: "📈" },
-  { key: "settings", labelKey: "settings", icon: "⚙️" },
-  { key: "audit_log", labelKey: "auditLog", icon: "📋" },
+type NavSection = "main" | "ops" | "resources" | "admin";
+
+const NAV: { key: string; labelKey: string; icon: string; section: NavSection }[] = [
+  { key: "dashboard", labelKey: "dashboard", icon: "🏠", section: "main" },
+  { key: "sales", labelKey: "sales", icon: "🧾", section: "ops" },
+  { key: "purchases", labelKey: "purchases", icon: "📦", section: "ops" },
+  { key: "suppliers", labelKey: "suppliers", icon: "🚚", section: "ops" },
+  { key: "customers", labelKey: "customers", icon: "🤝", section: "ops" },
+  { key: "cash_register", labelKey: "cashRegister", icon: "🏧", section: "ops" },
+  { key: "customer_turns", labelKey: "customerTurns", icon: "🔄", section: "ops" },
+  { key: "inventory", labelKey: "inventory", icon: "📦", section: "resources" },
+  { key: "warehouses", labelKey: "warehouses", icon: "🏬", section: "resources" },
+  { key: "employees", labelKey: "employees", icon: "👥", section: "resources" },
+  { key: "attendance", labelKey: "attendance", icon: "🕐", section: "resources" },
+  { key: "expenses", labelKey: "expenses", icon: "🧾", section: "resources" },
+  { key: "reports", labelKey: "reports", icon: "📈", section: "admin" },
+  { key: "settings", labelKey: "settings", icon: "⚙️", section: "admin" },
+  { key: "audit_log", labelKey: "auditLog", icon: "📋", section: "admin" },
 ];
+
+const NAV_SECTIONS: { key: NavSection; labelKey: string }[] = [
+  { key: "main", labelKey: "navSectionMain" },
+  { key: "ops", labelKey: "navSectionOps" },
+  { key: "resources", labelKey: "navSectionResources" },
+  { key: "admin", labelKey: "navSectionAdmin" },
+];
+
+const SIDEBAR_KEY = "tabarak_sidebar_collapsed";
+
+function initialsOf(name: string): string {
+  const parts = (name || "").trim().split(/\s+/).slice(0, 2);
+  if (!parts[0]) return "?";
+  return parts.map((p) => p.charAt(0)).join("").toUpperCase();
+}
 
 const POS_WINDOWS: Record<string, { title: string }> = {
   "sales-pos": { title: "فاتورة مبيعات - تبارك" },
@@ -126,6 +143,13 @@ async function openFullCountWindow(account?: Account) {
 
 function Shell({ account, theme, toggleTheme }: { account: Account; theme: "light" | "dark"; toggleTheme: () => void }) {
   const [page, setPage] = useState("dashboard");
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [appVersion, setAppVersion] = useState("");
   const [showCloseDialog, setShowCloseDialog] = useState(false);
   const [features, setFeatures] = useState<{ dark_mode: boolean; language: boolean; cash_register: boolean; customer_turns: boolean }>(() => {
@@ -286,28 +310,63 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
 
   return (
     <div className="app">
-      <aside className="sidebar">
+      <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
         <div className="logo">
           <img src="/app.png" alt="تبارك" className="logo-mark-img" />
-          <div>
+          <div className="logo-text">
             <h1>{t("appTitle")}</h1>
             <p>{t("appSubtitle")}</p>
-            {account && (
-              <span className="account-badge">👤 {account.name}</span>
-            )}
           </div>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            onClick={() =>
+              setCollapsed((v) => {
+                try {
+                  localStorage.setItem(SIDEBAR_KEY, !v ? "1" : "0");
+                } catch {}
+                return !v;
+              })
+            }
+            title={collapsed ? t("expandSidebar") : t("collapseSidebar")}
+            aria-label={collapsed ? t("expandSidebar") : t("collapseSidebar")}
+          >
+            {collapsed ? "»" : "«"}
+          </button>
         </div>
+
+        {account && (
+          <div className="sidebar-user" title={account.name}>
+            <span className="sidebar-avatar">{initialsOf(account.name)}</span>
+            <span className="sidebar-user-name">{account.name}</span>
+          </div>
+        )}
+
         <nav>
-          {visibleNav.map((n) => (
-              <button
-                key={n.key}
-                className={`nav-item ${page === n.key ? "active" : ""}`}
-                onClick={() => navClick(n)}
-              >
-                <span className="nav-icon">{n.icon}</span>
-                <span>{t(n.labelKey)}</span>
-              </button>
-          ))}
+          {NAV_SECTIONS.map((sec) => {
+            const items = visibleNav.filter((n) => n.section === sec.key);
+            if (items.length === 0) return null;
+            return (
+              <div className="nav-group" key={sec.key}>
+                {!collapsed && (
+                  <div className="nav-section">
+                    <span className="nav-section-label">{t(sec.labelKey)}</span>
+                  </div>
+                )}
+                {items.map((n) => (
+                  <button
+                    key={n.key}
+                    className={`nav-item ${page === n.key ? "active" : ""}`}
+                    onClick={() => navClick(n)}
+                    title={t(n.labelKey)}
+                  >
+                    <span className="nav-icon">{n.icon}</span>
+                    <span className="nav-label">{t(n.labelKey)}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })}
         </nav>
         {account && (
           <div className="sidebar-footer">
@@ -323,19 +382,19 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
                 </button>
               )}
             </div>
-            <button className="nav-item logout-btn" onClick={() => window.location.reload()}>
+            <button className="nav-item logout-btn" onClick={() => window.location.reload()} title={t("logout")}>
               <span className="nav-icon">🚪</span>
-              <span>{t("logout")}</span>
+              <span className="nav-label">{t("logout")}</span>
             </button>
             <div className="sidebar-version">
               <span>{t("version")} {appVersion || "—"}</span>
-              <span>{t("devCredit")}</span>
+              {!collapsed && <span>{t("devCredit")}</span>}
             </div>
           </div>
         )}
       </aside>
       <main className="content">
-        {safePage === "dashboard" && <Dashboard onNavigate={setPage} onOpenPos={(label) => openPosWindow(label, undefined, account)} />}
+        {safePage === "dashboard" && <Dashboard account={account} onNavigate={setPage} onOpenPos={(label) => openPosWindow(label, undefined, account)} />}
         {safePage === "electronic_txns" && <ElectronicTransactions onBack={() => setPage("dashboard")} onViewSale={(id) => openPosWindow("sales-pos", id, account)} />}
         {safePage === "inventory" && (
           <Inventory
@@ -455,7 +514,8 @@ function App() {
   })();
   const isPopup = window.location.hash.includes("popup=") || windowLabel !== "main";
 
-  const [loading, setLoading] = useState(!isPopup);
+  const [splashDone, setSplashDone] = useState(false);
+  const [licenseChecked, setLicenseChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [licenseState, setLicenseState] = useState<"loading" | "active" | "expired" | "none">("loading");
@@ -497,7 +557,7 @@ function App() {
         if (!info) {
           expiryDateRef.current = null;
           setLicenseState("none");
-          setLoading(false);
+          setLicenseChecked(true);
           return;
         }
         const expiry = parseExpiry(info.expiry_date);
@@ -516,7 +576,7 @@ function App() {
           setLicenseState("none");
         }
       }
-      setLoading(false);
+      setLicenseChecked(true);
     };
 
     checkLicense();
@@ -532,7 +592,7 @@ function App() {
   }, [isPopup]);
 
   const handleSplashFinish = () => {
-    setLoading(false);
+    setSplashDone(true);
   };
 
   const handleLogin = (acc: Account) => {
@@ -540,10 +600,13 @@ function App() {
     setAuthenticated(true);
   };
 
+  // الشاشة تستمر لمدة كاملة (3.1 ثانية) وحتى اكتمال فحص الترخيص
+  const loading = !isPopup && !(splashDone && licenseChecked);
+
   if (loading) {
     return (
       <ErrorBoundary>
-        <SplashScreen onFinish={handleSplashFinish} />
+        <SplashScreen onFinish={handleSplashFinish} ready={licenseChecked} />
       </ErrorBoundary>
     );
   }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
+import { getPrintSettings } from "../utils/directPrint";
 import { ProductCard } from "../components/ProductCard";
 import { InvoiceBar, type DiscountType } from "../components/InvoiceBar";
 import { PrintBarcode } from "../components/PrintBarcode";
@@ -1022,6 +1023,7 @@ export function PurchasePos({ onBack }: { onBack: () => void }) {
           cards={lines.map((l) => {
             const p = products.find((x) => x.id === l.product_id);
             return {
+              id: p?.id ?? l.product_id,
               name: l.name,
               barcode: p?.barcode ?? "",
               price: p?.sell_price,
@@ -1033,8 +1035,7 @@ export function PurchasePos({ onBack }: { onBack: () => void }) {
       )}
 
       {printPurchase && (() => {
-        let rp = "A4";
-        try { const raw = localStorage.getItem("tabarak_print_settings"); if (raw) { const ps = JSON.parse(raw); if (ps.receiptPrinter) rp = ps.receiptPrinter; } } catch {}
+        const rp = getPrintSettings().receiptPrinter || "A4";
         const isThermal = rp === "58mm" || rp === "80mm";
         return isThermal && settings ? (
           <PrintPurchaseThermal purchase={printPurchase} settings={settings} onClose={() => setPrintPurchase(null)} />

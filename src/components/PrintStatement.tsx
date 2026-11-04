@@ -1,5 +1,6 @@
-import React from "react";
-import { fmtDate, money, qty } from "./ui";
+import React, { useState } from "react";
+import { fmtDate, money, qty, useToast } from "./ui";
+import { printAppHtml } from "../utils/printSystem";
 import type {
   Customer,
   CustomerPayment,
@@ -15,6 +16,33 @@ const PAYMENT_LABELS: Record<string, string> = {
   card_visa: "شبكة - فيزا",
   card_wallet: "شبكة - محفظة",
 };
+
+/** جمع قواعد CSS الخاصة بتنسيق كشف الحساب لطباقها داخل مستند الطباعة */
+function collectScopedCss(keys: string[]): string {
+  const out: string[] = [];
+  const walk = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSMediaRule) {
+        walk(rule.cssRules);
+        continue;
+      }
+      if (
+        rule instanceof CSSStyleRule &&
+        keys.some((k) => rule.selectorText.includes(k))
+      ) {
+        out.push(rule.cssText);
+      }
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      walk((sheet as CSSStyleSheet).cssRules);
+    } catch {
+      // ورقة أنماط غير قابلة للقراءة — تجاهل
+    }
+  }
+  return out.join("\n");
+}
 
 interface StatementEntry {
   id: string;
@@ -121,12 +149,38 @@ export function PrintStatement({
   totalsFiltered.net = totalsFiltered.debit - totalsFiltered.credit;
 
   const printDate = fmtDate(new Date().toISOString());
+  const notify = useToast();
+  const [printing, setPrinting] = useState(false);
+
+  // الطباعة تمر عبر نظام الطباعة الموحد (الطابعة المختارة/المظهر/رفض الطابعات الافتراضية)
+  const handlePrint = async () => {
+    if (printing) return;
+    setPrinting(true);
+    try {
+      const node = document.querySelector(".stmt-print");
+      if (!node) {
+        window.print();
+        return;
+      }
+      const css = collectScopedCss(["stmt-", "print-area"]);
+      const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
+<style>
+body{margin:0;font-family:'Cairo','Segoe UI',system-ui,sans-serif;direction:rtl;background:#fff}
+${css}
+</style></head><body>${node.outerHTML}</body></html>`;
+      await printAppHtml(html, { docType: "customer_statement" });
+    } catch (err) {
+      notify(String(err instanceof Error ? err.message : err), "error");
+    } finally {
+      setPrinting(false);
+    }
+  };
 
   return (
     <div className="print-overlay">
       <div className="print-controls no-print">
-        <button className="btn primary" onClick={() => window.print()}>
-          🖨️ طباعة كشف الحساب
+        <button className="btn primary" disabled={printing} onClick={handlePrint}>
+          {printing ? "…" : "🖨️ طباعة كشف الحساب"}
         </button>
         <button className="btn" onClick={onClose}>
           إغلاق

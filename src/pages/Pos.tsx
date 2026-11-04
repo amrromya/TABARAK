@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { api } from "../api";
-import { getPrintSettings, getCompanyLogo } from "../utils/directPrint";
+import { getPrintSettings } from "../utils/directPrint";
+import { generateStyledReceiptHTML } from "../utils/printSystem";
 import { PrintSaleReturn } from "../components/PrintSaleReturn";
 import PrintPreview from "../components/PrintPreview";
 import { ProductCard } from "../components/ProductCard";
@@ -97,7 +98,10 @@ export function Pos({ onBack }: { onBack: () => void }) {
   const [categoryProducts, setCategoryProducts] = useState<Product[]>([]);
   const [activeAddonLine, setActiveAddonLine] = useState<number | null>(null);
   const [quoteMode, setQuoteMode] = useState(false);
+  // الفاتورة المحفوظة تُفتح للعرض فقط، ولا يُسمح بالتعديل إلا بعد زر ✏️ تعديل
+  const [editUnlocked, setEditUnlocked] = useState(false);
   const printingRef = useRef(false);
+  const readOnly = !quoteMode && currentId != null && !editUnlocked;
 
   const load = useCallback(async () => {
     try {
@@ -173,6 +177,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
     try {
       const s = await api.getSale(id);
       setCurrentId(s.id);
+      setEditUnlocked(false);
       setLines(
         s.items.map((it) => {
           const prod = products.find((p) => p.id === it.product_id);
@@ -255,6 +260,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
     .slice(0, 20);
 
   const addProduct = (p: Product) => {
+    if (readOnly) return;
     const price = customerType === "wholesale" && p.wholesale_price > 0 ? p.wholesale_price : p.sell_price;
     setLines((ls) => {
       const existing = ls.find((l) => l.product_id === p.id);
@@ -287,6 +293,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
   };
 
   const openAddons = async (lineProductId: number) => {
+    if (readOnly) return;
     const line = lines.find((l) => l.product_id === lineProductId);
     if (!line?.composite_category_id) return;
     setActiveAddonLine(lineProductId);
@@ -362,11 +369,14 @@ export function Pos({ onBack }: { onBack: () => void }) {
   };
 
   const updateLine = (pid: number, patch: Partial<Line>) => {
+    if (readOnly) return;
     setLines((ls) => ls.map((l) => (l.product_id === pid ? { ...l, ...patch } : l)));
   };
 
-  const removeLine = (pid: number) =>
+  const removeLine = (pid: number) => {
+    if (readOnly) return;
     setLines((ls) => ls.filter((l) => l.product_id !== pid));
+  };
 
   const total = lines.reduce(
     (s, l) =>
@@ -421,6 +431,10 @@ export function Pos({ onBack }: { onBack: () => void }) {
 
   const save = async () => {
     if (quoteMode) { printQuote(); return; }
+    if (readOnly) {
+      notify(t("editModeFirst"), "error");
+      return;
+    }
     if (lines.length === 0) {
       notify(t("addItemError"), "error");
       return;
@@ -446,6 +460,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
             customer_id: effectiveCustomerId,
           });
       setCurrentId(saved.id);
+      setEditUnlocked(true);
       setLines(
         saved.items.map((it) => ({
           product_id: it.product_id,
@@ -498,6 +513,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
       await api.deleteSale(currentId);
       notify(t("invoiceDeleted"));
       setCurrentId(null);
+      setEditUnlocked(false);
       setLines([]);
       setPaymentMethod("cash");
       setCustomerId("");
@@ -515,6 +531,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
 
   const newInvoice = () => {
     setCurrentId(null);
+    setEditUnlocked(false);
     setLines([]);
     setPaymentMethod("cash");
     setCustomerId("");
@@ -545,225 +562,31 @@ export function Pos({ onBack }: { onBack: () => void }) {
   const generateInvoiceHtml = (sale: Sale, s: typeof settings extends infer T ? NonNullable<T> : never, paperOverride?: string): string => {
     const ps = getPrintSettings();
     const paper = paperOverride || ps.receiptPrinter || "80mm";
-    const fontSize = ps.receiptFontSize || 10;
-    const align = ps.receiptHeaderAlign || "center";
-
-    const isThermal = paper === "58mm" || paper === "80mm";
-    const bodyWidth = paper === "58mm" ? "58mm" : paper === "80mm" ? "80mm" : paper === "A5" ? "148mm" : "210mm";
-
-    const items = (sale.items || [])
-      .filter((it) => !(it.sell_price === 0 && !it.product_name))
-      .map((it, idx) => {
-        const name = (it.product_name || "").substring(0, isThermal ? 18 : 35);
-        return `<tr>
-          <td style="padding:3px 0;border-bottom:1px solid #eee">${idx + 1}</td>
-          <td style="padding:3px 0;border-bottom:1px solid #eee">${name}</td>
-          <td style="padding:3px 4px;border-bottom:1px solid #eee;text-align:center">${it.quantity}</td>
-          <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center">${Number(it.sell_price).toFixed(2)}</td>
-          <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center;font-weight:700">${Number(it.total).toFixed(2)}</td>
-        </tr>`;
-      })
-      .join("");
-
-    const pad = isThermal ? "4mm" : "12mm";
-    const headerSize = isThermal ? fontSize + 6 : fontSize + 12;
-    const titleSize = isThermal ? fontSize + 2 : fontSize + 5;
-
-    return `<!DOCTYPE html>
-<html lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
-<style>
-  @page { size: ${bodyWidth} auto; margin: ${isThermal ? "2mm" : "8mm"}; }
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body {
-    font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
-    font-size: ${isThermal ? fontSize : fontSize + 1}px;
-    width: ${bodyWidth};
-    margin: 0 auto;
-    padding: ${pad};
-    direction: rtl;
-    color: #1a1a2e;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-    line-height: 1.5;
-  }
-  .invoice-box {
-    border: ${isThermal ? "none" : "2px solid #0f3460"};
-    border-radius: ${isThermal ? "0" : "12px"};
-    padding: ${isThermal ? "2mm" : "8mm"};
-    background: #fff;
-  }
-  .header { text-align: ${align}; margin-bottom: ${isThermal ? "2mm" : "5mm"}; }
-  .store-name {
-    font-size: ${headerSize}px;
-    font-weight: 800;
-    color: #0f3460;
-    letter-spacing: 1px;
-    margin-bottom: 2mm;
-  }
-  .store-info { font-size: ${isThermal ? fontSize - 2 : fontSize}px; color: #555; line-height: 1.6; }
-  .divider {
-    border: none;
-    border-top: 2px solid #0f3460;
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-  }
-  .divider-dashed {
-    border: none;
-    border-top: 1px dashed #ccc;
-    margin: ${isThermal ? "1.5mm" : "3mm"} 0;
-  }
-  .doc-badge {
-    display: inline-block;
-    background: #0f3460;
-    color: #fff;
-    padding: ${isThermal ? "1mm 3mm" : "2mm 6mm"};
-    border-radius: 6px;
-    font-size: ${titleSize}px;
-    font-weight: 700;
-    margin: ${isThermal ? "1mm 0" : "2mm 0"};
-    letter-spacing: 0.5px;
-  }
-  .meta-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: ${isThermal ? "1mm" : "2mm"};
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .meta-item { display: flex; flex-direction: column; }
-  .meta-label { font-size: ${isThermal ? fontSize - 3 : fontSize - 2}px; color: #888; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-  .meta-value { font-weight: 700; color: #1a1a2e; }
-  .meta-full { grid-column: 1 / -1; }
-  .items-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .items-table thead th {
-    background: #0f3460;
-    color: #fff;
-    padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"};
-    font-weight: 700;
-    font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px;
-    text-align: center;
-  }
-  .items-table thead th:first-child { border-radius: 0 ${isThermal ? "0" : "4px"} ${isThermal ? "0" : "4px"} 0; }
-  .items-table thead th:last-child { border-radius: ${isThermal ? "0" : "4px"} 0 0 ${isThermal ? "0" : "4px"}; }
-  .items-table tbody tr:nth-child(even) { background: #f8f9fc; }
-  .items-table td { padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"}; border-bottom: 1px solid #eee; }
-  .totals-box {
-    margin: ${isThermal ? "2mm" : "5mm"} 0;
-    background: #f8f9fc;
-    border-radius: ${isThermal ? "0" : "8px"};
-    padding: ${isThermal ? "2mm" : "4mm"};
-  }
-  .total-row {
-    display: flex;
-    justify-content: space-between;
-    padding: ${isThermal ? "0.8mm" : "1.5mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .total-row.grand {
-    font-weight: 800;
-    font-size: ${isThermal ? fontSize + 2 : fontSize + 4}px;
-    color: #0f3460;
-    border-top: 2px solid #0f3460;
-    padding-top: ${isThermal ? "2mm" : "3mm"};
-    margin-top: ${isThermal ? "1mm" : "2mm"};
-  }
-  .payment-badge {
-    display: inline-block;
-    background: #e8f5e9;
-    color: #2e7d32;
-    padding: ${isThermal ? "1mm 2mm" : "1.5mm 4mm"};
-    border-radius: 4px;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-    font-weight: 600;
-  }
-  .footer { text-align: center; margin-top: ${isThermal ? "3mm" : "6mm"}; }
-  .footer-line { font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px; color: #888; margin: 1mm 0; }
-  .thank-you { font-size: ${isThermal ? fontSize : fontSize + 2}px; font-weight: 800; color: #0f3460; margin-top: 2mm; }
-  @media print {
-    body { width: ${bodyWidth}; margin: 0; padding: ${isThermal ? "2mm" : "8mm"}; }
-    .invoice-box { border: none; }
-  }
-</style></head><body>
-
-<div class="invoice-box">
-  <div class="header">
-    ${(() => { const logo = getCompanyLogo(); return logo ? `<img src="${logo}" alt="logo" style="max-width:${isThermal ? "30mm" : "40mm"};max-height:${isThermal ? "15mm" : "25mm"};object-fit:contain;margin:0 auto ${isThermal ? "1mm" : "3mm"};display:block;" />` : ""; })()}
-    <div class="store-name">${s.store_name || "تبارك"}</div>
-    <div class="store-info">
-      ${s.phone ? `📞 ${s.phone}` : ""}
-      ${s.phone && s.address ? " | " : ""}
-      ${s.address ? `📍 ${s.address}` : ""}
-    </div>
-  </div>
-
-  <hr class="divider">
-
-  <div style="text-align:center">
-    <span class="doc-badge">${sale.doc_type || "فاتورة بيع"}</span>
-  </div>
-
-  <div class="meta-grid">
-    <div class="meta-item">
-      <span class="meta-label">رقم الفاتورة</span>
-      <span class="meta-value">#${sale.invoice_no}</span>
-    </div>
-    ${ps.receiptShowDate !== false ? `<div class="meta-item">
-      <span class="meta-label">التاريخ</span>
-      <span class="meta-value">${sale.date}</span>
-    </div>` : ""}
-    ${ps.receiptShowCustomer !== false ? `<div class="meta-item">
-      <span class="meta-label">العميل</span>
-      <span class="meta-value">${sale.customer_name || "نقدي"}</span>
-    </div>` : ""}
-    ${ps.receiptShowPayment !== false ? `<div class="meta-item">
-      <span class="meta-label">طريقة الدفع</span>
-      <span class="meta-value">${sale.payment_method === "cash" ? "💵 نقدي" : sale.payment_method === "card" ? "💳 فيزا" : sale.payment_method === "card_wallet" ? "📱 محفظة" : sale.payment_method}</span>
-    </div>` : ""}
-    ${ps.receiptShowEmployee !== false && sale.employee_name ? `<div class="meta-item">
-      <span class="meta-label">الموظف</span>
-      <span class="meta-value">${sale.employee_name}</span>
-    </div>` : ""}
-  </div>
-
-  <hr class="divider-dashed">
-
-  <table class="items-table">
-    <thead><tr>
-      <th style="width:8%">#</th>
-      <th style="text-align:right;${isThermal ? "" : "width:42%"}">الصنف</th>
-      <th style="width:15%">الكمية</th>
-      <th style="width:17%">السعر</th>
-      <th style="width:18%">الإجمالي</th>
-    </tr></thead>
-    <tbody>${items}</tbody>
-  </table>
-
-  <div class="totals-box">
-    <div class="total-row"><span>المجموع الفرعي</span><span>${Number(sale.total).toFixed(2)}</span></div>
-    ${(sale.discount || 0) > 0 ? `<div class="total-row" style="color:#c62828"><span>الخصم</span><span>-${Number(sale.discount).toFixed(2)}</span></div>` : ""}
-    ${(sale.additional || 0) > 0 ? `<div class="total-row" style="color:#2e7d32"><span>إضافي</span><span>+${Number(sale.additional).toFixed(2)}</span></div>` : ""}
-    <div class="total-row grand"><span>الصافي</span><span>${Number(sale.net_total).toFixed(2)} ${s.currency || "ج.م"}</span></div>
-  </div>
-
-  ${ps.receiptShowPayment !== false ? `<div style="text-align:center;margin:2mm 0">
-    <span class="payment-badge">${sale.payment_method === "cash" ? "💵 الدفع نقدي" : sale.payment_method === "card" ? "💳 الدفع بالفيزا" : sale.payment_method === "card_wallet" ? "📱 الدفع بالمحفظة" : sale.payment_method}</span>
-  </div>` : ""}
-
-  <hr class="divider-dashed">
-
-  <div class="footer">
-    ${ps.invoiceFooter && s.invoice_footer ? `<div class="footer-line">${s.invoice_footer}</div>` : ""}
-    <div class="thank-you">${ps.receiptThankYouText || "شكراً لاختياركم!"}</div>
-    <div class="footer-line" style="margin-top:1mm">تبارك - نظام إدارة المبيعات</div>
-  </div>
-</div>
-
-</body></html>`;
+    return generateStyledReceiptHTML({
+      paper,
+      theme: "sale",
+      storeName: s.store_name,
+      phone: s.phone,
+      address: s.address,
+      currency: s.currency,
+      docTitle: sale.doc_type || "فاتورة بيع",
+      invoiceNo: sale.invoice_no,
+      date: sale.date,
+      customerName: sale.customer_name,
+      paymentMethod: sale.payment_method,
+      employeeName: sale.employee_name,
+      items: (sale.items || []).map((it) => ({
+        name: it.product_name,
+        quantity: it.quantity,
+        price: it.sell_price,
+        total: it.total,
+      })),
+      total: sale.total,
+      discount: sale.discount,
+      additional: sale.additional,
+      netTotal: sale.net_total,
+      footerText: ps.invoiceFooter ? s.invoice_footer : "",
+    });
   };
 
   const showPreview = (sale: Sale) => {
@@ -875,10 +698,9 @@ export function Pos({ onBack }: { onBack: () => void }) {
     ).join("");
     const html = `<!DOCTYPE html>
 <html dir="rtl"><head><meta charset="utf-8"><title>${t("priceQuoteTitle")}</title>
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
   *{box-sizing:border-box}
-  body{font-family:'Cairo',Arial,sans-serif;padding:30px;color:#222;margin:0}
+  body{font-family:'Segoe UI','Cairo',Tahoma,Arial,sans-serif;padding:30px;color:#222;margin:0}
   h1{text-align:center;margin:0 0 4px;font-size:22px;color:#0f8a5f}
   h2{text-align:center;margin:0 0 16px;font-size:14px;color:#666}
   .meta{text-align:center;font-size:13px;color:#555;margin-bottom:12px}
@@ -939,6 +761,13 @@ export function Pos({ onBack }: { onBack: () => void }) {
   const paid = paymentMethod === "cash" || paymentMethod === "card";
   const remaining = netTotal;
 
+  // فتح الفاتورة للتعديل (عندما تكون في وضع العرض فقط)
+  const startEdit = () => {
+    setEditUnlocked(true);
+    searchRef.current?.focus();
+    notify(t("editModeOn"));
+  };
+
   return (
     <div className="pos">
       <header className="pos-head">
@@ -971,8 +800,8 @@ export function Pos({ onBack }: { onBack: () => void }) {
           ) : (
             <button className="btn pos-nav-btn" onClick={printCurrent} title={t("printInvoice")}>🖨️</button>
           )}
-          {!quoteMode && currentId != null && (
-            <button className="btn pos-nav-btn" onClick={save} title={t("saveChanges")}>✏️ {t("edit")}</button>
+          {!quoteMode && currentId != null && readOnly && (
+            <button className="btn pos-nav-btn primary" onClick={startEdit} title={t("edit")}>✏️ {t("edit")}</button>
           )}
           {!quoteMode && currentId != null && (
             <button className="btn pos-nav-btn danger" onClick={deleteCurrent} title={t("deleteInvoice")}>🗑️ {t("delete")}</button>
@@ -984,7 +813,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
           >
             📋 {t("priceQuote")}
           </button>
-          {!quoteMode && (
+          {!quoteMode && !readOnly && (
             <button className="btn primary pos-save" onClick={save}>
               {currentId == null ? `💾 ${t("saveInvoice")}` : `💾 ${t("saveChanges")}`}
             </button>
@@ -998,8 +827,9 @@ export function Pos({ onBack }: { onBack: () => void }) {
             <input
               ref={searchRef}
               className="pos-search"
-              placeholder={t("searchPlaceholder")}
+              placeholder={readOnly ? t("invoiceViewMode") : t("searchPlaceholder")}
               value={search}
+              disabled={readOnly}
               onChange={(e) => {
                 setSearch(e.target.value);
                 setShowList(true);
@@ -1008,7 +838,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
               onBlur={() => setTimeout(() => setShowList(false), 150)}
               onKeyDown={onSearchKey}
             />
-            {showList && (
+            {showList && !readOnly && (
               <div className="pos-dropdown">
                 {filtered.length === 0 && (
                   <div className="pos-dropdown-empty">{t("noResults")}</div>
@@ -1087,7 +917,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                         const p = products.find(
                           (x) => x.id === l.product_id,
                         );
-                        if (p) setEditProduct(p);
+                        if (p && !readOnly) setEditProduct(p);
                       }}
                     >
                       <td>
@@ -1115,6 +945,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                           <button
                             type="button"
                             className="btn sm"
+                            disabled={readOnly}
                             style={{ marginTop: 4, fontSize: 11, padding: "2px 8px" }}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -1133,6 +964,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                           <button
                             type="button"
                             className="qty-btn"
+                            disabled={readOnly}
                             onClick={() =>
                               updateLine(l.product_id, {
                                 quantity: Math.max(0.01, l.quantity - 1),
@@ -1147,6 +979,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                             min={0}
                             step="0.01"
                             value={l.quantity}
+                            disabled={readOnly}
                             onChange={(e) =>
                               updateLine(l.product_id, {
                                 quantity: Number(e.target.value),
@@ -1156,6 +989,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                           <button
                             type="button"
                             className="qty-btn"
+                            disabled={readOnly}
                             onClick={() =>
                               updateLine(l.product_id, {
                                 quantity: l.quantity + 1,
@@ -1174,6 +1008,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                             step="0.01"
                             value={l.sell_price === 0 ? "" : l.sell_price}
                             placeholder="0"
+                            disabled={readOnly}
                             onChange={(e) =>
                               updateLine(l.product_id, {
                                 sell_price: e.target.value === "" ? 0 : Number(e.target.value),
@@ -1186,6 +1021,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                         <button
                           type="button"
                           className="btn sm danger"
+                          disabled={readOnly}
                           onClick={() => removeLine(l.product_id)}
                         >
                           ✕
@@ -1216,6 +1052,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
               {PAYMENT_METHODS.map((m) => (
                 <button
                   key={m.value}
+                  disabled={readOnly}
                   className={`pay-btn ${paymentMethod === m.value ? "active" : ""}`}
                   onClick={() => {
                     setPaymentMethod(m.value);
@@ -1233,12 +1070,14 @@ export function Pos({ onBack }: { onBack: () => void }) {
               <label>{t("cardType")}</label>
               <div className="pay-btns two">
                 <button
+                  disabled={readOnly}
                   className={`pay-btn ${cardSubType === "visa" ? "active" : ""}`}
                   onClick={() => { setCardSubType("visa"); setWalletPhone(""); }}
                 >
                   💳 {t("visa")}
                 </button>
                 <button
+                  disabled={readOnly}
                   className={`pay-btn ${cardSubType === "wallet" ? "active" : ""}`}
                   onClick={() => setCardSubType("wallet")}
                 >
@@ -1255,6 +1094,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                 type="tel"
                 placeholder="05XXXXXXXX"
                 value={walletPhone}
+                disabled={readOnly}
                 onChange={(e) => setWalletPhone(e.target.value)}
               />
             </div>
@@ -1266,6 +1106,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
               <div className="pos-select-row">
                 <select
                   value={customerId}
+                  disabled={readOnly}
                   onChange={(e) => setCustomerId(e.target.value)}
                 >
                   <option value="">— {t("chooseCustomer")} —</option>
@@ -1279,6 +1120,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                 <button
                   type="button"
                   className="btn sm"
+                  disabled={readOnly}
                   onClick={() => setShowCustomer(true)}
                 >
                   + {t("new")}
@@ -1291,6 +1133,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
               <div className="pos-select-row">
                 <select
                   value={customerId}
+                  disabled={readOnly}
                   onChange={(e) => {
                     const v = e.target.value;
                     setCustomerId(v);
@@ -1314,6 +1157,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
                 <button
                   type="button"
                   className="btn sm"
+                  disabled={readOnly}
                   onClick={() => setShowCustomer(true)}
                 >
                   + {t("new")}
@@ -1332,6 +1176,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
             <input
               type="date"
               value={date}
+              disabled={readOnly}
               onChange={(e) => setDate(e.target.value)}
             />
           </div>
@@ -1340,6 +1185,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
             <label>{t("employee")} ({t("optionalLabel")})</label>
             <select
               value={employeeId}
+              disabled={readOnly}
               onChange={(e) => setEmployeeId(e.target.value)}
             >
               <option value="">— {t("chooseEmployee")} —</option>
@@ -1354,6 +1200,10 @@ export function Pos({ onBack }: { onBack: () => void }) {
           {quoteMode ? (
             <button className="btn primary pos-panel-save" onClick={printQuote}>
               🖨️ {t("printQuote")}
+            </button>
+          ) : readOnly ? (
+            <button className="btn primary pos-panel-save" onClick={startEdit}>
+              ✏️ {t("edit")}
             </button>
           ) : (
             <button className="btn primary pos-panel-save" onClick={save}>
@@ -1379,6 +1229,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
         setWarehouseId={setWarehouseId}
         warehouseStats={warehouseStats}
         onAddWarehouse={addWarehouse}
+        disabled={readOnly}
       />
 
       {showCustomer && (
@@ -1613,15 +1464,16 @@ export function Pos({ onBack }: { onBack: () => void }) {
           html={previewSale.html}
           title={previewSale.sale.invoice_no}
           paperSize={previewSale.paperSize || getPrintSettings().receiptPrinter}
+          docType="sales_invoice"
           onClose={() => setPreviewSale(null)}
           onPaperSizeChange={(newSize) => {
             const newHtml = generateInvoiceHtml(previewSale.sale, settings, newSize);
             setPreviewSale({ ...previewSale, html: newHtml, paperSize: newSize });
           }}
-          onPrint={async (printer, copiesCount) => {
+          onPrint={async (printer, copiesCount, outputHtml) => {
             try {
               const { invoke } = await import("@tauri-apps/api/core");
-              await invoke("print_html_direct", { htmlContent: previewSale.html, printerName: printer || "", copies: copiesCount || 1 });
+              await invoke("print_html_direct", { htmlContent: outputHtml, printerName: printer || "", copies: copiesCount || 1 });
               notify(t("printInvoice") + " ✓", "success");
             } catch (e) {
               notify(String(e), "error");

@@ -13,6 +13,7 @@ import {
   today,
   useToast,
 } from "../components/ui";
+import { t } from "../i18n";
 import type {
   Employee,
   Product,
@@ -398,7 +399,10 @@ export function Purchases({
   return (
     <div className="page">
       <div className="page-head">
-        <h1>المشتريات والموردون</h1>
+        <div className="page-head-main">
+          <h1>المشتريات والموردون</h1>
+          <p className="page-sub">{t("pageSubPurchases")}</p>
+        </div>
         <div className="head-actions">
           <input
             className="search"
@@ -434,7 +438,7 @@ export function Purchases({
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={7} className="empty">جارٍ التحميل...</td>
+                <td colSpan={7} className="empty empty-loading">جارٍ التحميل...</td>
               </tr>
             )}
             {!loading && purchases.length === 0 && (
