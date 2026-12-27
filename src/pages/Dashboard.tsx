@@ -199,17 +199,24 @@ export function Dashboard({
       page: "customers",
     },
     {
-      label: t("cashInHand"),
+      label: "رصيد الصندوق الكلي",
       value: money(data?.cash_in_hand ?? 0),
-      icon: "💵",
-      cls: "blue",
+      icon: "💰",
+      cls: "blue kpi-filled",
+      page: "reports",
+    },
+    {
+      label: "رصيد الصندوق النقدي",
+      value: money((data?.cash_in_hand ?? 0) - (data?.electronic_balance ?? 0)),
+      icon: "🪙",
+      cls: "green kpi-filled",
       page: "reports",
     },
     {
       label: t("electronicBalance"),
       value: money(data?.electronic_balance ?? 0),
       icon: "💳",
-      cls: "teal",
+      cls: "teal kpi-filled",
       page: "electronic_txns",
     },
   ];

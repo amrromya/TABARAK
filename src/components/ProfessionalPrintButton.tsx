@@ -303,7 +303,7 @@ export default function ProfessionalPrintButton({
     const ps = paperSizeOverride || cfg.paperSize;
     if (ps === "58mm" || ps === "80mm") {
       const td = buildThermalData(docType, data, settings);
-      return generateStyledReceiptHTML({
+      return await generateStyledReceiptHTML({
         paper: ps,
         theme: docType === "sale_return" || docType === "purchase_return" ? "return" : "sale",
         storeName: td.storeName,

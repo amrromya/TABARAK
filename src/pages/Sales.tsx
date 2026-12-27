@@ -55,6 +55,7 @@ export function Sales({
   const [viewingSale, setViewingSale] = useState<Sale | null>(null);
   const [showReturnForm, setShowReturnForm] = useState(false);
   const [viewingReturn, setViewingReturn] = useState<SaleReturn | null>(null);
+  const [returnSaleId, setReturnSaleId] = useState("");
   const [showMovements, setShowMovements] = useState(false);
   const [movementProduct, setMovementProduct] = useState<Product | null>(null);
   const [showTodayItems, setShowTodayItems] = useState(false);
@@ -103,10 +104,10 @@ export function Sales({
     api.getSettings().then(setSettings).catch(() => {});
   }, [load]);
 
-  const generateInvoiceHtml = (sale: Sale, s: Settings, paperOverride?: string): string => {
+  const generateInvoiceHtml = async (sale: Sale, s: Settings, paperOverride?: string): Promise<string> => {
     const ps = getPrintSettings();
     const paper = paperOverride || ps.receiptPrinter || "80mm";
-    return generateStyledReceiptHTML({
+    return await generateStyledReceiptHTML({
       paper,
       theme: "sale",
       storeName: s.store_name,
@@ -133,10 +134,10 @@ export function Sales({
     });
   };
 
-  const generateReturnHtml = (ret: SaleReturn, s: Settings, paperOverride?: string): string => {
+  const generateReturnHtml = async (ret: SaleReturn, s: Settings, paperOverride?: string): Promise<string> => {
     const ps = getPrintSettings();
     const paper = paperOverride || ps.receiptPrinter || "80mm";
-    return generateStyledReceiptHTML({
+    return await generateStyledReceiptHTML({
       paper,
       theme: "return",
       storeName: s.store_name,
@@ -286,7 +287,7 @@ export function Sales({
       const freshSettings = await api.getSettings();
       setSettings(freshSettings);
       setPrintPreview({
-        html: generateInvoiceHtml(sale, freshSettings),
+        html: await generateInvoiceHtml(sale, freshSettings),
         title: sale.invoice_no,
         sale,
         paperSize: getPrintSettings().receiptPrinter,
@@ -316,6 +317,7 @@ export function Sales({
         warehouse_id: null,
         customer_name: effectiveCustomer,
         customer_id: customerId ? Number(customerId) : null,
+        sale_id: returnSaleId ? Number(returnSaleId) : null,
         payment_method: effectivePayment,
         notes: null,
         employee_id: employeeId ? Number(employeeId) : null,
@@ -369,6 +371,36 @@ export function Sales({
     }
   };
 
+  const onSelectReturnSale = async (saleId: string) => {
+    setReturnSaleId(saleId);
+    if (!saleId) return;
+    const local = sales.find((x) => x.id === Number(saleId));
+    try {
+      const [s, returns] = await Promise.all([api.getSale(Number(saleId)), api.listSaleReturns()]);
+      const src = s || local;
+      if (!src) return;
+      const already: Record<number, number> = {};
+      for (const r of returns || []) {
+        if (r.sale_id !== Number(saleId)) continue;
+        for (const it of (r.items || [])) {
+          already[it.product_id] = (already[it.product_id] || 0) + (it.quantity || 0);
+        }
+      }
+      setCustomer(src.customer_name || "");
+      setCustomerId(src.customer_id != null ? String(src.customer_id) : "");
+      setPaymentMethod(src.payment_method === "card_visa" || src.payment_method === "card_wallet" ? "card" : (src.payment_method || "cash"));
+      setCardSubType(src.payment_method === "card_wallet" ? "wallet" : "visa");
+      setLines((src.items || []).map((it) => ({ product_id: it.product_id, quantity: Math.max(0, (it.quantity || 0) - (already[it.product_id] || 0)), sell_price: it.sell_price })).filter(l => l.quantity > 0));
+    } catch {
+      if (!local) return;
+      setCustomer(local.customer_name || "");
+      setCustomerId(local.customer_id != null ? String(local.customer_id) : "");
+      setPaymentMethod(local.payment_method === "card_visa" || local.payment_method === "card_wallet" ? "card" : (local.payment_method || "cash"));
+      setCardSubType(local.payment_method === "card_wallet" ? "wallet" : "visa");
+      setLines((local.items || []).map((it) => ({ product_id: it.product_id, quantity: it.quantity, sell_price: it.sell_price })));
+    }
+  };
+
   const openReturn = async () => {
     try {
       const [p, c, emps] = await Promise.all([
@@ -386,6 +418,7 @@ export function Sales({
     setDate(today());
     setCustomer("");
     setCustomerId("");
+    setReturnSaleId("");
     setPaymentMethod("cash");
     setDiscount(0);
     setLines([]);
@@ -651,7 +684,7 @@ export function Sales({
                       if (!settings) return;
                       try {
                         const full = await api.getSale(s.id);
-                        setPrintPreview({ html: generateInvoiceHtml(full, settings), title: full.invoice_no, sale: full });
+                        setPrintPreview({ html: await generateInvoiceHtml(full, settings), title: full.invoice_no, sale: full });
                       } catch (e) { notify(String(e), "error"); }
                     }}
                     title="طباعة الفاتورة"
@@ -952,6 +985,17 @@ export function Sales({
         >
           <form onSubmit={saveReturn}>
             <div className="form-grid">
+              <Field label="فاتورة البيع الأصلية (لمنع تجاوز الكمية)">
+                <select value={returnSaleId} onChange={(e) => onSelectReturnSale(e.target.value)}>
+                  <option value="">— بدون ربط —</option>
+                  {sales.slice(0, 100).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.invoice_no} - {s.customer_name || "نقدي"} - {s.net_total}
+                    </option>
+                  ))}
+                </select>
+                {returnSaleId && <small style={{color:'#64748b'}}>تم تحميل المتاح للإرجاع تلقائيًا حسب المرتجعات السابقة.</small>}
+              </Field>
               <Field label="التاريخ">
                 <input
                   type="date"
@@ -1192,9 +1236,9 @@ export function Sales({
             <div className="form-actions">
               <button
                 className="btn primary"
-                onClick={() => {
+                onClick={async () => {
                   if (settings) {
-                    setPrintPreview({ html: generateInvoiceHtml(viewingSale, settings), title: viewingSale.invoice_no, sale: viewingSale });
+                    setPrintPreview({ html: await generateInvoiceHtml(viewingSale, settings), title: viewingSale.invoice_no, sale: viewingSale });
                   }
                 }}
               >
@@ -1217,6 +1261,7 @@ export function Sales({
             <div className="inv-meta">
               <div><span>التاريخ:</span> <b>{fmtDate(viewingReturn.date)}</b></div>
               <div><span>العميل:</span> <b>{viewingReturn.customer_name ?? "—"}</b></div>
+              {viewingReturn.sale_id ? <div><span>فاتورة البيع الأصلية:</span> <b>#{viewingReturn.sale_id}</b></div> : null}
               <div><span>طريقة الدفع:</span> <b>{viewingReturn.payment_method}</b></div>
               {viewingReturn.warehouse_name && <div><span>المستودع:</span> <b>{viewingReturn.warehouse_name}</b></div>}
               {viewingReturn.employee_name && <div><span>الموظف:</span> <b>{viewingReturn.employee_name}</b></div>}
@@ -1243,9 +1288,9 @@ export function Sales({
             <div className="form-actions">
               <button
                 className="btn primary"
-                onClick={() => {
+                onClick={async () => {
                   if (settings) {
-                    setPrintReturnPreview({ html: generateReturnHtml(viewingReturn, settings), title: viewingReturn.invoice_no, ret: viewingReturn });
+                    setPrintReturnPreview({ html: await generateReturnHtml(viewingReturn, settings), title: viewingReturn.invoice_no, ret: viewingReturn });
                   }
                 }}
               >
@@ -1277,9 +1322,9 @@ export function Sales({
           paperSize={printPreview.paperSize || getPrintSettings().receiptPrinter}
           docType="sales_invoice"
           onClose={() => setPrintPreview(null)}
-          onPaperSizeChange={(newSize) => {
-            const newHtml = generateInvoiceHtml(printPreview.sale, settings, newSize);
-            setPrintPreview({ ...printPreview, html: newHtml, paperSize: newSize });
+          onPaperSizeChange={async (newSize) => {
+            const newHtml = await generateInvoiceHtml(printPreview.sale, settings!, newSize);
+            setPrintPreview((prev) => prev ? { ...prev, html: newHtml, paperSize: newSize } : prev);
           }}
           onPrint={async (printer, copiesCount, outputHtml) => {
             try {
@@ -1299,9 +1344,9 @@ export function Sales({
           paperSize={printReturnPreview.paperSize || getPrintSettings().receiptPrinter}
           docType="sale_return"
           onClose={() => setPrintReturnPreview(null)}
-          onPaperSizeChange={(newSize) => {
-            const newHtml = generateReturnHtml(printReturnPreview.ret, settings, newSize);
-            setPrintReturnPreview({ ...printReturnPreview, html: newHtml, paperSize: newSize });
+          onPaperSizeChange={async (newSize) => {
+            const newHtml = await generateReturnHtml(printReturnPreview.ret, settings!, newSize);
+            setPrintReturnPreview((prev) => prev ? { ...prev, html: newHtml, paperSize: newSize } : prev);
           }}
           onPrint={async (printer, copiesCount, outputHtml) => {
             try {

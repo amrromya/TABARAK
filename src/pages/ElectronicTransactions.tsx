@@ -56,9 +56,9 @@ export function ElectronicTransactions({ onBack, onViewSale }: { onBack: () => v
     onViewSale?.(id);
   };
 
-  const generateSaleHtml = (sale: Sale, paper?: string) => {
+  const generateSaleHtml = async (sale: Sale, paper?: string) => {
     const size = paper || getPrintSettings().receiptPrinter || "80mm";
-    return generateStyledReceiptHTML({
+    return await generateStyledReceiptHTML({
       paper: size,
       theme: "sale",
       docTitle: "فاتورة بيع",
@@ -80,7 +80,7 @@ export function ElectronicTransactions({ onBack, onViewSale }: { onBack: () => v
   const handlePrint = async (id: number) => {
     try {
       const sale = await api.getSale(id);
-      setPrintPreview({ sale, html: generateSaleHtml(sale), title: sale.invoice_no });
+      setPrintPreview({ sale, html: await generateSaleHtml(sale), title: sale.invoice_no });
     } catch (e) {
       notify(String(e), "error");
     }
@@ -198,8 +198,9 @@ export function ElectronicTransactions({ onBack, onViewSale }: { onBack: () => v
           paperSize={getPrintSettings().receiptPrinter || "80mm"}
           docType="sales_invoice"
           onClose={() => setPrintPreview(null)}
-          onPaperSizeChange={(newSize) => {
-            setPrintPreview({ ...printPreview, html: generateSaleHtml(printPreview.sale, newSize) });
+          onPaperSizeChange={async (newSize) => {
+            const html = await generateSaleHtml(printPreview.sale, newSize);
+            setPrintPreview((prev) => prev ? { ...prev, html } : prev);
           }}
           onPrint={async (printer, copiesCount, outputHtml) => {
             try {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as XLSX from "xlsx";
 import { api } from "../api";
-import { generateAndPrintBarcode } from "../utils/directPrint";
+import { BarcodePrintModal } from "../components/BarcodePrintModal";
 import {
   Field,
   Modal,
@@ -27,11 +27,40 @@ const emptyForm: NewProduct = {
   min_quantity: 0,
   composite_category_id: null,
   product_type: "inventory",
+  expiry_date: null,
 };
 
 function priceDisplay(v: number | string): string {
   if (v === 0 || v === "0") return "";
   return String(v);
+}
+
+function getExpiryInfo(dateStr?: string | null) {
+  if (!dateStr) return { state: "none" as const, formatted: "", label: "", days: null as number | null };
+  const parts = dateStr.slice(0, 10).split("-");
+  const formatted = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : dateStr;
+  const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(target.getTime())) return { state: "valid" as const, formatted, label: t("expiryValid"), days: null as number | null };
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (days < 0) return { state: "expired" as const, formatted, label: t("expiryExpired"), days };
+  if (days <= 30) return { state: "soon" as const, formatted, label: t("expirySoon"), days };
+  return { state: "valid" as const, formatted, label: t("expiryValid"), days };
+}
+
+function renderExpiry(dateStr?: string | null) {
+  const info = getExpiryInfo(dateStr);
+  if (info.state === "none") return <span className="expiry-none">—</span>;
+  const icon = info.state === "expired" ? "⛔" : info.state === "soon" ? "⏰" : "📅";
+  const title = `${t("productExpiryDate")}: ${info.formatted}${info.days !== null ? ` — ${info.label} (${info.days} يوم)` : ""}`;
+  return (
+    <span className={`expiry-badge expiry-${info.state}`} title={title}>
+      <span className="expiry-icon">{icon}</span>
+      <span className="expiry-date">{info.formatted}</span>
+      {info.state !== "valid" && <small className="expiry-tag">{info.label}</small>}
+    </span>
+  );
 }
 
 export function Inventory({
@@ -62,6 +91,8 @@ export function Inventory({
   const [newUnit, setNewUnit] = useState("");
   const [productUnits, setProductUnits] = useState<ProductUnit[]>([]);
   const [movementProduct, setMovementProduct] = useState<Product | null>(null);
+  const [showGlobalLedger, setShowGlobalLedger] = useState(false);
+  const [barcodeItems, setBarcodeItems] = useState<{id?:number;name:string;barcode?:string|null;sell_price:number;quantity:number}[] | null>(null);
   const notify = useToast();
 
   const load = useCallback(async () => {
@@ -112,6 +143,8 @@ export function Inventory({
       quantity: p.quantity,
       min_quantity: p.min_quantity,
       composite_category_id: p.composite_category_id,
+      product_type: p.product_type,
+      expiry_date: p.expiry_date ?? null,
     });
     try {
       const units = await api.listProductUnits(p.id);
@@ -186,13 +219,8 @@ export function Inventory({
     }
   };
 
-  const printBarcode = async (p: Product) => {
-    try {
-      await generateAndPrintBarcode(p);
-      notify(t("barcodePrinted") || "تم طباعة الباركود");
-    } catch (err) {
-      notify(String(err), "error");
-    }
+  const printBarcode = (p: Product) => {
+    setBarcodeItems([{ id: p.id, name: p.name, barcode: p.barcode, sell_price: p.sell_price, quantity: 1 }]);
   };
 
   const addCategory = async (e: React.FormEvent) => {
@@ -257,6 +285,7 @@ export function Inventory({
       "سعر الجملة": p.wholesale_price ?? 0,
       "الكمية": p.quantity,
       "الحد الأدنى": p.min_quantity,
+      "تاريخ الصلاحية": p.expiry_date ? getExpiryInfo(p.expiry_date).formatted : "",
       "القيمة": p.cost_price * p.quantity,
     }));
 
@@ -276,6 +305,7 @@ export function Inventory({
       { wch: 12 },
       { wch: 10 },
       { wch: 10 },
+      { wch: 16 },
       { wch: 15 },
     ];
     ws["!cols"] = colWidths;
@@ -328,6 +358,9 @@ export function Inventory({
           <button className="btn accent" onClick={exportToExcel} style={{ background: "#16a34a", color: "#fff" }}>
             📥 {t("exportExcel")}
           </button>
+          <button className="btn" onClick={() => setShowGlobalLedger(true)}>
+            سجل المخزون
+          </button>
           <button className="btn primary" onClick={openNew}>
             + {t("newProduct")}
           </button>
@@ -352,18 +385,19 @@ export function Inventory({
               <th>{t("sellPrice")}</th>
               <th>{t("quantity")}</th>
               <th>{t("minQuantity")}</th>
+              <th>{t("productExpiryDate")}</th>
               <th>{t("actions")}</th>
             </tr>
           </thead>
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={10} className="empty empty-loading">{t("loading")}</td>
+                <td colSpan={11} className="empty empty-loading">{t("loading")}</td>
               </tr>
             )}
             {!loading && products.length === 0 && (
               <tr>
-                <td colSpan={10} className="empty">
+                <td colSpan={11} className="empty">
                   {t("noProductsAddFirst")}
                 </td>
               </tr>
@@ -394,6 +428,7 @@ export function Inventory({
                     {p.product_type === "service" ? "—" : qty(p.quantity)} {low && "⚠️"}
                   </td>
                   <td>{p.product_type === "service" ? "—" : qty(p.min_quantity)}</td>
+                  <td>{renderExpiry(p.expiry_date)}</td>
                   <td className="actions">
                     <button className="btn sm" onClick={() => openEdit(p)}>
                       {t("edit")}
@@ -617,6 +652,28 @@ export function Inventory({
                 }
               />
             </Field>
+            <Field label={`${t("productExpiryDate")} (${t("optionalLabelShort")})`}>
+              <div className="select-row">
+                <input
+                  type="date"
+                  value={form.expiry_date ?? ""}
+                  onChange={(e) => setForm({ ...form, expiry_date: e.target.value || null })}
+                />
+                {form.expiry_date && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    title="مسح تاريخ الصلاحية"
+                    onClick={() => setForm({ ...form, expiry_date: null })}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              <small style={{ color: "#64748b", fontSize: 11, display: "block", marginTop: 4 }}>
+                ℹ️ يظهر تنبيه تلقائي في قائمة المخزون عند اقتراب الانتهاء أو بعده
+              </small>
+            </Field>
             </>
             )}
 
@@ -837,6 +894,20 @@ export function Inventory({
             </div>
           </form>
         </Modal>
+      )}
+      {showGlobalLedger && !movementProduct && (
+        <ProductMovements
+          product={null}
+          onClose={() => setShowGlobalLedger(false)}
+          onViewInvoice={() => {}}
+        />
+      )}
+      {barcodeItems && (
+        <BarcodePrintModal
+          title="طباعة باركود الصنف"
+          items={barcodeItems}
+          onClose={() => setBarcodeItems(null)}
+        />
       )}
       {movementProduct && (
         <ProductMovements

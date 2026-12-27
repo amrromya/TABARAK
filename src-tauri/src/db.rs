@@ -42,6 +42,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             sell_price REAL NOT NULL DEFAULT 0,
             quantity REAL NOT NULL DEFAULT 0,
             min_quantity REAL NOT NULL DEFAULT 0,
+            expiry_date TEXT,
             created_at TEXT DEFAULT (datetime('now','localtime'))
         );
 
@@ -113,6 +114,14 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             description TEXT NOT NULL,
             amount REAL NOT NULL,
             category TEXT,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS owner_withdrawals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL,
+            amount REAL NOT NULL,
+            reason TEXT,
             created_at TEXT DEFAULT (datetime('now','localtime'))
         );
 
@@ -208,6 +217,22 @@ fn migrate(conn: &Connection) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_purchase_returns_purchase ON purchase_returns(purchase_id);
         CREATE INDEX IF NOT EXISTS idx_purchase_return_items_return ON purchase_return_items(return_id);
+
+        CREATE TABLE IF NOT EXISTS stock_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL,
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            movement_type TEXT NOT NULL,
+            ref_type TEXT,
+            ref_id INTEGER,
+            quantity_change REAL NOT NULL,
+            before_qty REAL,
+            after_qty REAL,
+            notes TEXT,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id);
+        CREATE INDEX IF NOT EXISTS idx_stock_movements_date ON stock_movements(date);
 
         CREATE TABLE IF NOT EXISTS employees (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -335,6 +360,13 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         "employee_id",
         "INTEGER REFERENCES employees(id) ON DELETE SET NULL",
     )?;
+
+    ensure_column(
+        conn,
+        "sale_returns",
+        "sale_id",
+        "INTEGER REFERENCES sales(id) ON DELETE SET NULL",
+    )?;
     ensure_column(
         conn,
         "products",
@@ -373,6 +405,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     ensure_column(conn, "products", "wholesale_price", "REAL NOT NULL DEFAULT 0")?;
     ensure_column(conn, "customers", "customer_type", "TEXT NOT NULL DEFAULT 'regular'")?;
     ensure_column(conn, "products", "product_type", "TEXT NOT NULL DEFAULT 'inventory'")?;
+    ensure_column(conn, "products", "expiry_date", "TEXT")?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS product_units (

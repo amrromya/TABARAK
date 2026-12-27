@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { api } from "../api";
 import { getPrintSettings } from "../utils/directPrint";
-import { generateStyledReceiptHTML } from "../utils/printSystem";
+import { generateStyledReceiptHTML, getDocumentConfig, resolvePrinter } from "../utils/printSystem";
 import { PrintSaleReturn } from "../components/PrintSaleReturn";
 import PrintPreview from "../components/PrintPreview";
 import { ProductCard } from "../components/ProductCard";
@@ -500,7 +500,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
           : `${t("invoiceUpdated")} ${saved.invoice_no}`,
       );
       await afterSave();
-      showPreview(saved);
+      await printSaleByMode(saved);
     } catch (err) {
       notify(String(err), "error");
     }
@@ -559,10 +559,20 @@ export function Pos({ onBack }: { onBack: () => void }) {
     if (target) loadSale(target.id);
   };
 
-  const generateInvoiceHtml = (sale: Sale, s: typeof settings extends infer T ? NonNullable<T> : never, paperOverride?: string): string => {
+  const getSalePaper = (override?: string): string => {
+    if (override) return override;
+    const doc = getDocumentConfig("sales_invoice");
+    if (doc.paperSize === "A4" || doc.paperSize === "A5" || doc.paperSize === "80mm" || doc.paperSize === "58mm") {
+      return doc.paperSize;
+    }
     const ps = getPrintSettings();
-    const paper = paperOverride || ps.receiptPrinter || "80mm";
-    return generateStyledReceiptHTML({
+    return ps.receiptPrinter || "80mm";
+  };
+
+  const generateInvoiceHtml = async (sale: Sale, s: typeof settings extends infer T ? NonNullable<T> : never, paperOverride?: string): Promise<string> => {
+    const ps = getPrintSettings();
+    const paper = getSalePaper(paperOverride);
+    return await generateStyledReceiptHTML({
       paper,
       theme: "sale",
       storeName: s.store_name,
@@ -589,12 +599,87 @@ export function Pos({ onBack }: { onBack: () => void }) {
     });
   };
 
-  const showPreview = (sale: Sale) => {
+  const showPreview = async (sale: Sale) => {
     if (!settings) return;
-    const ps = getPrintSettings();
-    const paper = ps.receiptPrinter || "80mm";
-    const html = generateInvoiceHtml(sale, settings, paper);
+    const paper = getSalePaper();
+    const html = await generateInvoiceHtml(sale, settings, paper);
     setPreviewSale({ sale, html, paperSize: paper });
+  };
+
+  const buildThermalReceiptPayload = (sale: Sale, paper: string, printer: string) => {
+    const itemsJson = JSON.stringify((sale.items || []).map((it) => ({
+      name: it.product_name,
+      qty: String(it.quantity),
+      price: String(it.sell_price),
+      total: String(it.total),
+    })));
+    return {
+      storeName: settings?.store_name || "",
+      phone: settings?.phone || "",
+      address: settings?.address || "",
+      invoiceNo: sale.invoice_no,
+      date: sale.date,
+      customerName: sale.customer_name || "نقدي",
+      paymentMethod: sale.payment_method || "cash",
+      employeeName: sale.employee_name || "",
+      itemsJson,
+      total: sale.total,
+      discount: sale.discount || 0,
+      additional: sale.additional || 0,
+      netTotal: sale.net_total,
+      currency: settings?.currency || "ج.م",
+      footer: settings?.invoice_footer || "",
+      printerWidth: paper,
+      printerName: printer || "",
+      templateJson: JSON.stringify({
+        fontSize: getPrintSettings().receiptFontSize || 10,
+        primaryColor: getPrintSettings().receiptPrimaryColor || "#000000",
+        showEmployee: getPrintSettings().receiptShowEmployee !== false,
+        showPayment: getPrintSettings().receiptShowPayment !== false,
+        showDate: getPrintSettings().receiptShowDate !== false,
+        showCustomer: getPrintSettings().receiptShowCustomer !== false,
+        thankYouText: getPrintSettings().receiptThankYouText || "شكراً لشرائكم!",
+        headerAlign: getPrintSettings().receiptHeaderAlign || "center",
+      }),
+      docType: sale.doc_type || "SALE INVOICE",
+    };
+  };
+
+  const printSaleByMode = async (sale: Sale) => {
+    if (!settings) return;
+    const doc = getDocumentConfig("sales_invoice");
+    const mode = doc.mode || "preview";
+    if (mode === "preview" || mode === "dialog") {
+      await showPreview(sale);
+      return;
+    }
+
+    // Direct print
+    if (printingRef.current) return;
+    printingRef.current = true;
+    try {
+      const paper = getSalePaper();
+      const printer = resolvePrinter("sales_invoice");
+      const copies = Math.max(1, doc.copies || 1);
+      const isThermal = paper === "58mm" || paper === "80mm";
+      if (isThermal) {
+        const receiptPayload = buildThermalReceiptPayload(sale, paper, printer);
+        for (let i = 0; i < copies; i++) {
+          await api.printSaleReceipt(receiptPayload);
+        }
+      } else {
+        const html = await generateInvoiceHtml(sale, settings, paper);
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("print_html_direct", { htmlContent: html, printerName: printer || "", copies });
+      }
+      notify(t("printInvoice") + " ✓", "success");
+    } catch (e) {
+      notify(String(e), "error");
+      // fallback to preview so user can recover
+      showPreview(sale);
+    } finally {
+      printingRef.current = false;
+    }
   };
 
   const printCurrent = async () => {
@@ -602,7 +687,7 @@ export function Pos({ onBack }: { onBack: () => void }) {
     if (currentId != null) {
       try {
         const s = await api.getSale(currentId);
-        showPreview(s);
+        await printSaleByMode(s);
       } catch (e) {
         notify(String(e), "error");
       }
@@ -1466,19 +1551,39 @@ export function Pos({ onBack }: { onBack: () => void }) {
           paperSize={previewSale.paperSize || getPrintSettings().receiptPrinter}
           docType="sales_invoice"
           onClose={() => setPreviewSale(null)}
-          onPaperSizeChange={(newSize) => {
-            const newHtml = generateInvoiceHtml(previewSale.sale, settings, newSize);
-            setPreviewSale({ ...previewSale, html: newHtml, paperSize: newSize });
+          onPaperSizeChange={async (newSize) => {
+            const newHtml = await generateInvoiceHtml(previewSale!.sale, settings!, newSize);
+            setPreviewSale((prev) => prev ? { ...prev, html: newHtml, paperSize: newSize } : prev);
           }}
           onPrint={async (printer, copiesCount, outputHtml) => {
             try {
-              const { invoke } = await import("@tauri-apps/api/core");
-              await invoke("print_html_direct", { htmlContent: outputHtml, printerName: printer || "", copies: copiesCount || 1 });
+              const paper = previewSale.paperSize || getSalePaper();
+              const isThermal = paper === "58mm" || paper === "80mm";
+              const copies = Math.max(1, copiesCount || 1);
+              if (isThermal) {
+                // نفس مسار الطباعة المباشرة السريع (ESC/POS)
+                const payload = buildThermalReceiptPayload(previewSale.sale, paper, printer || resolvePrinter("sales_invoice"));
+                for (let i = 0; i < copies; i++) {
+                  await api.printSaleReceipt(payload);
+                }
+              } else {
+                // A4/A5: نفس مسار المباشر عند تحديد طابعة، ومسار سريع (نافذة النظام) عند الافتراضية
+                if (!printer) {
+                  const w = window.open("", "_blank");
+                  if (w) { w.document.open(); w.document.write(outputHtml); w.document.close(); setTimeout(() => { w.focus(); w.print(); }, 250); }
+                  else {
+                    const { invoke } = await import("@tauri-apps/api/core");
+                    await invoke("print_html_direct", { htmlContent: outputHtml, printerName: "", copies });
+                  }
+                } else {
+                  const { invoke } = await import("@tauri-apps/api/core");
+                  await invoke("print_html_direct", { htmlContent: outputHtml, printerName: printer, copies });
+                }
+              }
               notify(t("printInvoice") + " ✓", "success");
-            } catch (e) {
-              notify(String(e), "error");
+            } catch (err) {
+              notify(String(err), "error");
             }
-            setPreviewSale(null);
           }}
         />
       )}

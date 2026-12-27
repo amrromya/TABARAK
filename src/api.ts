@@ -22,6 +22,7 @@ import type {
   NewEmployee,
   NewEmployeeShift,
   NewExpense,
+  OwnerWithdrawal,
   NewProduct,
   NewProductComponent,
   NewProductUnit,
@@ -94,6 +95,8 @@ export const api = {
   deleteProduct: (id: number) => invoke<void>("delete_product", { id }),
   adjustStock: (id: number, quantity: number) =>
     invoke<Product>("adjust_stock", { id, quantity }),
+  listStockMovements: (productId?: number | null, limit?: number) =>
+    invoke<any[]>("list_stock_movements", { productId: productId ?? null, limit: limit ?? 200 }),
   getProductMovements: (productId: number) =>
     invoke<ProductMovement[]>("get_product_movements", { productId }),
   setOpeningBalances: (items: { product_id: number; opening_balance: number }[]) =>
@@ -184,6 +187,13 @@ export const api = {
    createExpense: (input: NewExpense) =>
      invoke<Expense>("create_expense", { input }),
    deleteExpense: (id: number) => invoke<void>("delete_expense", { id }),
+
+  // مسحوبات المالك
+  listOwnerWithdrawals: (search?: string) =>
+    invoke<OwnerWithdrawal[]>("list_owner_withdrawals", { search: search || null }),
+  createOwnerWithdrawal: (input: { date: string; amount: number; reason?: string | null }) =>
+    invoke<OwnerWithdrawal>("create_owner_withdrawal", { date: input.date, amount: input.amount, reason: input.reason ?? null }),
+  deleteOwnerWithdrawal: (id: number) => invoke<void>("delete_owner_withdrawal", { id }),
 
    // الموظفين
    listEmployees: () => invoke<Employee[]>("list_employees"),

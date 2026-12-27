@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import ProfessionalPrintButton from "../components/ProfessionalPrintButton";
 import { ProductMovements } from "../components/ProductMovements";
+import { BarcodePrintModal, type BarcodePrintItem } from "../components/BarcodePrintModal";
 import { ProductPicker } from "../components/ProductPicker";
 import {
   Field,
@@ -72,6 +73,7 @@ export function Purchases({
   );
   const [isIndependentReturn, setIsIndependentReturn] = useState(false);
   const [viewingReturn, setViewingReturn] = useState<PurchaseReturn | null>(null);
+  const [barcodeItems, setBarcodeItems] = useState<BarcodePrintItem[] | null>(null);
   const [showMovements, setShowMovements] = useState(false);
   const [movementProduct, setMovementProduct] = useState<Product | null>(null);
 
@@ -982,6 +984,16 @@ export function Purchases({
               </div>
             </div>
 
+            <div style={{display:'flex', gap:8, margin:'10px 0'}}>
+              <button type="button" className="btn" onClick={() => {
+                const items = (viewingPurchase.items || []).map((it) => {
+                  const p = products.find(x => x.id === it.product_id);
+                  return { id: it.product_id, name: it.product_name, barcode: p?.barcode ?? null, sell_price: p?.sell_price ?? it.cost_price ?? 0, quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)) };
+                });
+                setBarcodeItems(items);
+              }}>🏷️ طباعة باركود الأصناف</button>
+            </div>
+
             <table className="table">
               <thead>
                 <tr>
@@ -1055,6 +1067,13 @@ export function Purchases({
         </Modal>
       )}
 
+      {barcodeItems && (
+        <BarcodePrintModal
+          title="طباعة باركود أصناف فاتورة الشراء"
+          items={barcodeItems}
+          onClose={() => setBarcodeItems(null)}
+        />
+      )}
       {viewingReturn && (
         <Modal title={`فاتورة مردود مشتريات ${viewingReturn.invoice_no}`} onClose={() => setViewingReturn(null)} fullScreen>
           <div className="view-invoice">

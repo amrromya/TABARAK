@@ -83,6 +83,7 @@ export function Modal({
   className,
   closeOnOverlay = true,
   fullScreen = false,
+  zIndex,
 }: {
   title: string;
   onClose: () => void;
@@ -91,9 +92,10 @@ export function Modal({
   className?: string;
   closeOnOverlay?: boolean;
   fullScreen?: boolean;
+  zIndex?: number;
 }) {
   return (
-    <div className="modal-overlay" onClick={closeOnOverlay ? onClose : undefined}>
+    <div className="modal-overlay" style={zIndex ? { zIndex } : undefined} onClick={closeOnOverlay ? onClose : undefined}>
       <div
         className={"modal" + (fullScreen ? " modal-fullscreen" : "") + (className ? " " + className : "")}
         style={fullScreen ? { width: "100vw", height: "100vh", maxWidth: "100vw", maxHeight: "100vh", borderRadius: 0 } : width ? { width } : undefined}

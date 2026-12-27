@@ -32,6 +32,7 @@ export interface Product {
   composite_category_id: number | null;
   composite_category_name: string | null;
   product_type: string;
+  expiry_date?: string | null;
 }
 
 export interface Supplier {
@@ -70,6 +71,7 @@ export interface Settings {
   invoice_footer: string;
   opening_balance: number;
   attendance_url: string;
+  period_lock_date?: string;
 }
 
 export interface SaleItem {
@@ -188,6 +190,7 @@ export interface SaleReturn {
   warehouse_name: string | null;
   customer_name: string | null;
   customer_id: number | null;
+  sale_id?: number | null;
   payment_method: string;
   notes: string | null;
   employee_id: number | null;
@@ -209,6 +212,7 @@ export interface NewSaleReturn {
   warehouse_id?: number | null;
   customer_name?: string | null;
   customer_id?: number | null;
+  sale_id?: number | null;
   payment_method?: string | null;
   notes?: string | null;
   employee_id?: number | null;
@@ -221,6 +225,13 @@ export interface Expense {
   description: string;
   amount: number;
   category: string | null;
+}
+
+export interface OwnerWithdrawal {
+  id: number;
+  date: string;
+  amount: number;
+  reason: string | null;
 }
 
 export interface Employee {
@@ -420,6 +431,7 @@ export interface NewProduct {
   min_quantity: number;
   composite_category_id?: number | null;
   product_type?: string;
+  expiry_date?: string | null;
 }
 
 export interface OpeningBalanceItem {
@@ -1069,4 +1081,19 @@ export interface CashSessionSummary {
   total_out: number;
   expected_cash: number;
   difference: number | null;
+}
+
+
+export interface StockMovement {
+  id: number;
+  date: string;
+  product_id: number;
+  product_name?: string | null;
+  movement_type: string;
+  ref_type?: string | null;
+  ref_id?: number | null;
+  quantity_change: number;
+  before_qty?: number | null;
+  after_qty?: number | null;
+  notes?: string | null;
 }

@@ -1038,6 +1038,9 @@ export function SettingsPage() {
             <Field label={t("openingBalance")}>
               <input type="number" step="0.01" value={form.opening_balance} onChange={(e) => setForm({ ...form, opening_balance: Number(e.target.value) })} />
             </Field>
+            <Field label="تاريخ إقفال الفترة (Period Lock)">
+              <input type="date" value={form.period_lock_date || ""} onChange={(e) => setForm({ ...form, period_lock_date: e.target.value })} />
+            </Field>
             <Field label={t("invoiceFooterLabel")}>
               <input value={form.invoice_footer} onChange={(e) => setForm({ ...form, invoice_footer: e.target.value })} placeholder={t("invoiceFooterPlaceholder")} />
             </Field>

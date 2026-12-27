@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useEffect } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import {
   ProfessionalPrintSettings,
   DocType,
@@ -250,35 +250,36 @@ export default function PrintSettingsCard({
 
   /* ── Invoice Preview HTML ── */
 
-  const previewHtml = useMemo(() => {
-    const paper =
-      previewMode === "thermal80"
-        ? "80mm"
-        : previewMode === "thermal58"
-        ? "58mm"
-        : "A4";
-    // معاينة الفاتورة تستخدم القالب الموحد نفسه (بدون قوالب مكررة أو خطوط عن بُعد)
-    return generateStyledReceiptHTML({
-      paper,
-      theme: "sale",
-      docTitle: "فاتورة بيع",
-      invoiceNo: "10001",
-      date: "2025-01-15",
-      customerName: "أحمد محمد",
-      paymentMethod: "cash",
-      employeeName: "سارة",
-      items: [
-        { name: "شاحن لاسلكي", quantity: 2, price: 150, total: 300 },
-        { name: "كابل USB", quantity: 3, price: 45, total: 135 },
-        { name: "سماعات بلوتوث", quantity: 1, price: 299, total: 299 },
-      ],
-      total: 734,
-      discount: 20,
-      netTotal: 714,
-    });
+  /* -- Invoice Preview HTML -- */
+  const [previewHtml, setPreviewHtml] = useState<string>("");
+  useEffect(() => {
+    let alive = true;
+    const paper = previewMode === "thermal80" ? "80mm" : previewMode === "thermal58" ? "58mm" : "A4";
+    (async () => {
+      const html = await generateStyledReceiptHTML({
+        paper,
+        theme: "sale",
+        docTitle: "فاتورة بيع",
+        invoiceNo: "10001",
+        date: "2025-01-15",
+        customerName: "محمد محمد",
+        paymentMethod: "cash",
+        employeeName: "سارة",
+        items: [
+          { name: "شاحن لاسلكي", quantity: 2, price: 150, total: 300 },
+          { name: "كابل USB", quantity: 3, price: 45, total: 135 },
+          { name: "سماعات بلوتوث", quantity: 1, price: 299, total: 299 },
+        ],
+        total: 734,
+        discount: 20,
+        netTotal: 714,
+      });
+      if (alive) setPreviewHtml(html);
+    })();
+    return () => { alive = false; };
   }, [previewMode, settings]);
 
-  /* ── Subcomponents ── */
+  /* -- Subcomponents -- */
 
   const renderLabel = (text: string, htmlFor?: string) => (
     <label className="psc-label" htmlFor={htmlFor}>
@@ -669,7 +670,8 @@ export default function PrintSettingsCard({
                   min: 20,
                   max: 300,
                   value: currentDoc.customWidthMm ?? 50,
-                  onChange: (e) => updateDocConfig("customWidthMm", Math.max(20, parseInt(e.target.value) || 50)),
+                  onChange: (e) => { const v = e.target.value; if (v === "") { updateDocConfig("customWidthMm", "" as any); return; } updateDocConfig("customWidthMm", Number(v)); },
+                  onBlur: (e) => { const n = Number(e.target.value); updateDocConfig("customWidthMm", Math.max(20, Math.min(300, Number.isFinite(n) && n > 0 ? n : 50))); },
                 })}
               </div>
               <div>
@@ -679,7 +681,8 @@ export default function PrintSettingsCard({
                   min: 10,
                   max: 420,
                   value: currentDoc.customHeightMm ?? 30,
-                  onChange: (e) => updateDocConfig("customHeightMm", Math.max(10, parseInt(e.target.value) || 30)),
+                  onChange: (e) => { const v = e.target.value; if (v === "") { updateDocConfig("customHeightMm", "" as any); return; } updateDocConfig("customHeightMm", Number(v)); },
+                  onBlur: (e) => { const n = Number(e.target.value); updateDocConfig("customHeightMm", Math.max(10, Math.min(420, Number.isFinite(n) && n > 0 ? n : 30))); },
                 })}
               </div>
             </div>
@@ -981,7 +984,8 @@ export default function PrintSettingsCard({
                 min: 20,
                 max: 200,
                 value: bc.widthMm,
-                onChange: (e) => updateBarcode("widthMm", Math.max(20, parseInt(e.target.value) || 38)),
+                onChange: (e) => { const v = e.target.value; if (v === "") { updateBarcode("widthMm", "" as any); return; } updateBarcode("widthMm", Number(v)); },
+                onBlur: (e) => { const n = Number(e.target.value); updateBarcode("widthMm", Math.max(20, Math.min(200, Number.isFinite(n) && n > 0 ? n : 38))); },
               })}
             </div>
             <div>
@@ -991,7 +995,8 @@ export default function PrintSettingsCard({
                 min: 10,
                 max: 200,
                 value: bc.heightMm,
-                onChange: (e) => updateBarcode("heightMm", Math.max(10, parseInt(e.target.value) || 25)),
+                onChange: (e) => { const v = e.target.value; if (v === "") { updateBarcode("heightMm", "" as any); return; } updateBarcode("heightMm", Number(v)); },
+                onBlur: (e) => { const n = Number(e.target.value); updateBarcode("heightMm", Math.max(10, Math.min(200, Number.isFinite(n) && n > 0 ? n : 25))); },
               })}
             </div>
             <div>

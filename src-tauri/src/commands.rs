@@ -326,7 +326,7 @@ pub fn list_products(
     let sql = "
         SELECT p.id, p.name, p.barcode, p.category_id, c.name, p.warehouse_id, w.name, p.unit,
                p.cost_price, p.sell_price, p.wholesale_price, p.quantity, p.min_quantity, p.opening_balance,
-               p.composite_category_id, cc.name, p.product_type
+               p.composite_category_id, cc.name, p.product_type, p.expiry_date
         FROM products p
         LEFT JOIN categories c ON c.id = p.category_id
         LEFT JOIN warehouses w ON w.id = p.warehouse_id
@@ -358,6 +358,7 @@ pub fn list_products(
                 composite_category_id: r.get(14)?,
                 composite_category_name: r.get(15)?,
                 product_type: r.get::<_, String>(16).unwrap_or_else(|_| "inventory".to_string()),
+                expiry_date: r.get(17).ok().flatten(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -387,7 +388,7 @@ pub fn list_products_paged(
     let sql = "
         SELECT p.id, p.name, p.barcode, p.category_id, c.name, p.warehouse_id, w.name, p.unit,
                p.cost_price, p.sell_price, p.wholesale_price, p.quantity, p.min_quantity, p.opening_balance,
-               p.composite_category_id, cc.name, p.product_type
+               p.composite_category_id, cc.name, p.product_type, p.expiry_date
         FROM products p
         LEFT JOIN categories c ON c.id = p.category_id
         LEFT JOIN warehouses w ON w.id = p.warehouse_id
@@ -416,6 +417,7 @@ pub fn list_products_paged(
                 composite_category_id: r.get(14)?,
                 composite_category_name: r.get(15)?,
                 product_type: r.get::<_, String>(16).unwrap_or_else(|_| "inventory".to_string()),
+                expiry_date: r.get(17).ok().flatten(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -455,9 +457,10 @@ pub fn create_product(state: State<AppState>, input: NewProduct) -> Result<Produ
         _ => Some(next_barcode_value(&conn)?),
     };
     let product_type = if input.product_type.is_empty() { "inventory".to_string() } else { input.product_type };
+    let expiry_date = input.expiry_date.as_deref().map(str::trim).filter(|s| !s.is_empty());
     conn.execute(
-        "INSERT INTO products (name, barcode, category_id, warehouse_id, unit, cost_price, sell_price, wholesale_price, quantity, min_quantity, composite_category_id, product_type)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO products (name, barcode, category_id, warehouse_id, unit, cost_price, sell_price, wholesale_price, quantity, min_quantity, composite_category_id, product_type, expiry_date)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             input.name.trim(),
             barcode,
@@ -471,6 +474,7 @@ pub fn create_product(state: State<AppState>, input: NewProduct) -> Result<Produ
             input.min_quantity,
             input.composite_category_id,
             product_type,
+            expiry_date,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -491,9 +495,10 @@ pub fn update_product(
         _ => Some(next_barcode_value(&conn)?),
     };
     let product_type = if input.product_type.is_empty() { "inventory".to_string() } else { input.product_type };
+    let expiry_date = input.expiry_date.as_deref().map(str::trim).filter(|s| !s.is_empty());
     conn.execute(
         "UPDATE products SET name=?1, barcode=?2, category_id=?3, warehouse_id=?4, unit=?5,
-         cost_price=?6, sell_price=?7, wholesale_price=?8, quantity=?9, min_quantity=?10, composite_category_id=?11, product_type=?12 WHERE id=?13",
+         cost_price=?6, sell_price=?7, wholesale_price=?8, quantity=?9, min_quantity=?10, composite_category_id=?11, product_type=?12, expiry_date=?13 WHERE id=?14",
         params![
             input.name.trim(),
             barcode,
@@ -507,6 +512,7 @@ pub fn update_product(
             input.min_quantity,
             input.composite_category_id,
             product_type,
+            expiry_date,
             id
         ],
     )
@@ -574,7 +580,7 @@ fn get_product(conn: &Connection, id: i64) -> Result<Product, String> {
     conn.query_row(
         "SELECT p.id, p.name, p.barcode, p.category_id, c.name, p.warehouse_id, w.name, p.unit,
                 p.cost_price, p.sell_price, p.wholesale_price, p.quantity, p.min_quantity, p.opening_balance,
-                p.composite_category_id, cc.name, p.product_type
+                p.composite_category_id, cc.name, p.product_type, p.expiry_date
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
          LEFT JOIN warehouses w ON w.id = p.warehouse_id
@@ -600,10 +606,51 @@ fn get_product(conn: &Connection, id: i64) -> Result<Product, String> {
                 composite_category_id: r.get(14)?,
                 composite_category_name: r.get(15)?,
                 product_type: r.get::<_, String>(16).unwrap_or_else(|_| "inventory".to_string()),
+                expiry_date: r.get(17).ok().flatten(),
             })
         },
     )
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_stock_movements(state: State<AppState>, product_id: Option<i64>, limit: Option<i64>) -> Result<Vec<serde_json::Value>, String> {
+    let conn = get_db(&state)?;
+    let lim = limit.unwrap_or(200).clamp(1, 1000);
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    let sql = if product_id.is_some() {
+        "SELECT sm.id, sm.date, sm.product_id, p.name, sm.movement_type, sm.ref_type, sm.ref_id, sm.quantity_change, sm.before_qty, sm.after_qty, sm.notes
+         FROM stock_movements sm LEFT JOIN products p ON p.id = sm.product_id
+         WHERE sm.product_id = ?1 ORDER BY sm.id DESC LIMIT ?2"
+    } else {
+        "SELECT sm.id, sm.date, sm.product_id, p.name, sm.movement_type, sm.ref_type, sm.ref_id, sm.quantity_change, sm.before_qty, sm.after_qty, sm.notes
+         FROM stock_movements sm LEFT JOIN products p ON p.id = sm.product_id
+         ORDER BY sm.id DESC LIMIT ?1"
+    };
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let map_row = |r: &rusqlite::Row| -> rusqlite::Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "id": r.get::<_, i64>(0)?,
+            "date": r.get::<_, String>(1)?,
+            "product_id": r.get::<_, i64>(2)?,
+            "product_name": r.get::<_, Option<String>>(3)?,
+            "movement_type": r.get::<_, String>(4)?,
+            "ref_type": r.get::<_, Option<String>>(5)?,
+            "ref_id": r.get::<_, Option<i64>>(6)?,
+            "quantity_change": r.get::<_, f64>(7)?,
+            "before_qty": r.get::<_, Option<f64>>(8)?,
+            "after_qty": r.get::<_, Option<f64>>(9)?,
+            "notes": r.get::<_, Option<String>>(10)?,
+        }))
+    };
+    if let Some(pid) = product_id {
+        let rows = stmt.query_map(params![pid, lim], map_row).map_err(|e| e.to_string())?;
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    } else {
+        let rows = stmt.query_map(params![lim], map_row).map_err(|e| e.to_string())?;
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -693,7 +740,7 @@ pub fn list_suppliers(state: State<AppState>) -> Result<Vec<Supplier>, String> {
     let conn = get_db(&state)?;
     let mut stmt = conn
         .prepare("SELECT s.id, s.name, s.phone, s.address, s.credit_limit, s.notes,
-            COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id), 0)
+            COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id AND (deleted_at IS NULL OR deleted_at = '')), 0)
             - COALESCE((SELECT SUM(total) FROM purchase_returns WHERE supplier_id = s.id), 0)
             - COALESCE((SELECT SUM(amount) FROM receipt_vouchers WHERE source_type = 'supplier' AND source_id = s.id), 0)
             + COALESCE((SELECT SUM(amount) FROM payment_vouchers WHERE dest_type = 'supplier' AND dest_id = s.id), 0)
@@ -777,7 +824,7 @@ pub fn get_supplier_account(state: State<AppState>, supplier_id: i64) -> Result<
 
     let total_purchases: f64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(total), 0) FROM purchases WHERE supplier_id = ?1",
+            "SELECT COALESCE(SUM(total), 0) FROM purchases WHERE supplier_id = ?1 AND (deleted_at IS NULL OR deleted_at = '')",
             params![supplier_id],
             |r| r.get(0),
         )
@@ -837,7 +884,7 @@ pub fn get_supplier_transactions(state: State<AppState>, supplier_id: i64) -> Re
     // المشتريات
     {
         let mut stmt = conn
-            .prepare("SELECT id, date, total, notes FROM purchases WHERE supplier_id = ?1 ORDER BY date DESC")
+            .prepare("SELECT id, date, total, notes FROM purchases WHERE supplier_id = ?1 AND (deleted_at IS NULL OR deleted_at = '') ORDER BY date DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt.query_map(params![supplier_id], |r| {
             Ok(SupplierTransaction {
@@ -920,7 +967,10 @@ pub struct SupplierTransaction {
 fn customer_balance_sql() -> &'static str {
     "SELECT c.id, c.name, c.phone, c.notes,
         (SELECT COALESCE(SUM(net_total),0) FROM sales
-         WHERE customer_id = c.id AND payment_method = 'credit')
+         WHERE customer_id = c.id AND payment_method = 'credit'
+           AND (deleted_at IS NULL OR deleted_at = ''))
+        - (SELECT COALESCE(SUM(total),0) FROM sale_returns
+           WHERE customer_id = c.id AND payment_method = 'credit')
         - (SELECT COALESCE(SUM(amount),0) FROM customer_payments
            WHERE customer_id = c.id),
         c.customer_type
@@ -1244,7 +1294,7 @@ pub fn list_products_by_category(state: State<AppState>, category_id: i64) -> Re
     let mut stmt = conn.prepare(
         "SELECT p.id, p.name, p.barcode, p.category_id, c.name, p.warehouse_id, w.name, p.unit,
                 p.cost_price, p.sell_price, p.wholesale_price, p.quantity, p.min_quantity, p.opening_balance,
-                p.composite_category_id, cc.name, p.product_type
+                p.composite_category_id, cc.name, p.product_type, p.expiry_date
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
          LEFT JOIN warehouses w ON w.id = p.warehouse_id
@@ -1271,6 +1321,7 @@ pub fn list_products_by_category(state: State<AppState>, category_id: i64) -> Re
             composite_category_id: r.get(14)?,
             composite_category_name: r.get(15)?,
             product_type: r.get::<_, String>(16).unwrap_or_else(|_| "inventory".to_string()),
+            expiry_date: r.get(17).ok().flatten(),
         })
     }).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
@@ -1279,6 +1330,7 @@ pub fn list_products_by_category(state: State<AppState>, category_id: i64) -> Re
 #[tauri::command]
 pub fn create_sale(state: State<AppState>, input: NewSale) -> Result<Sale, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
     if input.items.is_empty() {
         return Err("أضف صنف واحد على الأقل للفاتورة".into());
     }
@@ -1436,11 +1488,13 @@ pub fn create_sale(state: State<AppState>, input: NewSale) -> Result<Sale, Strin
                 .map_err(|e| e.to_string())?;
             drop(stmt);
             for (comp_id, qty_per) in comps {
+                let delta = it.quantity * qty_per;
                 tx.execute(
                     "UPDATE products SET quantity = quantity - ?1 WHERE id = ?2",
-                    params![it.quantity * qty_per, comp_id],
+                    params![delta, comp_id],
                 )
                 .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &input.date, comp_id, "sale_out_component", "sale", sale_id, -delta, None);
             }
         } else {
             tx.execute(
@@ -1448,6 +1502,7 @@ pub fn create_sale(state: State<AppState>, input: NewSale) -> Result<Sale, Strin
                 params![it.quantity, it.product_id],
             )
             .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &input.date, it.product_id, "sale_out", "sale", sale_id, -it.quantity, Some(&format!("بيع {}", it.item_name.clone().unwrap_or_default())));
         }
         total += subtotal;
     }
@@ -1473,6 +1528,9 @@ pub fn update_sale(
     input: NewSale,
 ) -> Result<Sale, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
+    let old_sale_date: String = conn.query_row("SELECT date FROM sales WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !old_sale_date.is_empty() { ensure_not_locked(&conn, &old_sale_date)?; }
     if input.items.is_empty() {
         return Err("أضف صنف واحد على الأقل للفاتورة".into());
     }
@@ -1517,11 +1575,13 @@ pub fn update_sale(
                 .map_err(|e| e.to_string())?;
             drop(s);
             for (cid, qpu) in comps {
+                let delta = qty * qpu;
                 tx.execute(
                     "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
-                    params![qty * qpu, cid],
+                    params![delta, cid],
                 )
                 .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &old_sale_date, cid, "sale_update_restore_component", "sale", id, delta, None);
             }
         } else {
             tx.execute(
@@ -1529,6 +1589,7 @@ pub fn update_sale(
                 params![qty, pid],
             )
             .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &old_sale_date, pid, "sale_update_restore", "sale", id, qty, None);
         }
     }
     tx.execute("DELETE FROM sale_items WHERE sale_id = ?1", params![id])
@@ -1678,11 +1739,13 @@ pub fn update_sale(
                 .map_err(|e| e.to_string())?;
             drop(stmt);
             for (comp_id, qty_per) in comps {
+                let delta = it.quantity * qty_per;
                 tx.execute(
                     "UPDATE products SET quantity = quantity - ?1 WHERE id = ?2",
-                    params![it.quantity * qty_per, comp_id],
+                    params![delta, comp_id],
                 )
                 .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &input.date, comp_id, "sale_update_out_component", "sale", id, -delta, None);
             }
         } else {
             tx.execute(
@@ -1690,6 +1753,7 @@ pub fn update_sale(
                 params![it.quantity, it.product_id],
             )
             .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &input.date, it.product_id, "sale_update_out", "sale", id, -it.quantity, None);
         }
         total += subtotal;
     }
@@ -1711,6 +1775,15 @@ pub fn delete_sale(state: State<AppState>, id: i64) -> Result<(), String> {
     let conn = get_db(&state)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
+    let linked_returns: i64 = tx
+        .query_row("SELECT COUNT(*) FROM sale_returns WHERE sale_id = ?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    if linked_returns > 0 {
+        return Err("لا يمكن حذف الفاتورة لأن لها مرتجعات مرتبطة. احذف/راجع المرتجعات أولاً.".into());
+    }
+    let sale_date: String = tx.query_row("SELECT date FROM sales WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !sale_date.is_empty() { ensure_not_locked(&tx, &sale_date)?; }
+
     let mut stmt = tx
         .prepare("SELECT product_id, quantity FROM sale_items WHERE sale_id = ?1")
         .map_err(|e| e.to_string())?;
@@ -1722,11 +1795,40 @@ pub fn delete_sale(state: State<AppState>, id: i64) -> Result<(), String> {
     drop(stmt);
 
     for (pid, qty) in rows {
-        tx.execute(
-            "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
-            params![qty, pid],
-        )
-        .map_err(|e| e.to_string())?;
+        let has_comp: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM product_components WHERE composite_product_id = ?1",
+                params![pid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_comp > 0 {
+            let mut s = tx
+                .prepare("SELECT component_product_id, quantity_per_unit FROM product_components WHERE composite_product_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let comps: Vec<(i64, f64)> = s
+                .query_map(params![pid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(s);
+            for (cid, qpu) in comps {
+                let delta = qty * qpu;
+                tx.execute(
+                    "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
+                    params![delta, cid],
+                )
+                .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &sale_date, cid, "sale_delete_in_component", "sale", id, delta, None);
+            }
+        } else {
+            tx.execute(
+                "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
+                params![qty, pid],
+            )
+            .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &sale_date, pid, "sale_delete_in", "sale", id, qty, None);
+        }
     }
     // Hard-delete child sale_items (no need to sync these individually)
     tx.execute("DELETE FROM sale_items WHERE sale_id = ?1", params![id])
@@ -2116,6 +2218,7 @@ pub fn list_purchases(
 #[tauri::command]
 pub fn create_purchase(state: State<AppState>, input: NewPurchase) -> Result<Purchase, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
     if input.items.is_empty() {
         return Err("أضف صنف واحد على الأقل للمشتريات".into());
     }
@@ -2155,6 +2258,7 @@ pub fn create_purchase(state: State<AppState>, input: NewPurchase) -> Result<Pur
             params![it.quantity, it.cost_price, it.product_id],
         )
         .map_err(|e| e.to_string())?;
+        log_stock_movement(&tx, &input.date, it.product_id, "purchase_in", "purchase", purchase_id, it.quantity, None);
         total += subtotal;
     }
 
@@ -2178,6 +2282,15 @@ pub fn delete_purchase(state: State<AppState>, id: i64) -> Result<(), String> {
     let conn = get_db(&state)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
+    let linked_returns: i64 = tx
+        .query_row("SELECT COUNT(*) FROM purchase_returns WHERE purchase_id = ?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    if linked_returns > 0 {
+        return Err("لا يمكن حذف فاتورة الشراء لأن لها مرتجعات مرتبطة. احذف/راجع المرتجعات أولاً.".into());
+    }
+    let purchase_date: String = tx.query_row("SELECT date FROM purchases WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !purchase_date.is_empty() { ensure_not_locked(&tx, &purchase_date)?; }
+
     let mut stmt = tx
         .prepare("SELECT product_id, quantity FROM purchase_items WHERE purchase_id = ?1")
         .map_err(|e| e.to_string())?;
@@ -2189,11 +2302,40 @@ pub fn delete_purchase(state: State<AppState>, id: i64) -> Result<(), String> {
     drop(stmt);
 
     for (pid, qty) in rows {
-        tx.execute(
-            "UPDATE products SET quantity = MAX(0, quantity - ?1) WHERE id = ?2",
-            params![qty, pid],
-        )
-        .map_err(|e| e.to_string())?;
+        let has_comp: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM product_components WHERE composite_product_id = ?1",
+                params![pid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_comp > 0 {
+            let mut s = tx
+                .prepare("SELECT component_product_id, quantity_per_unit FROM product_components WHERE composite_product_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let comps: Vec<(i64, f64)> = s
+                .query_map(params![pid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(s);
+            for (cid, qpu) in comps {
+                let delta = qty * qpu;
+                tx.execute(
+                    "UPDATE products SET quantity = MAX(0, quantity - ?1) WHERE id = ?2",
+                    params![delta, cid],
+                )
+                .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &purchase_date, cid, "purchase_delete_out_component", "purchase", id, -delta, None);
+            }
+        } else {
+            tx.execute(
+                "UPDATE products SET quantity = MAX(0, quantity - ?1) WHERE id = ?2",
+                params![qty, pid],
+            )
+            .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &purchase_date, pid, "purchase_delete_out", "purchase", id, -qty, None);
+        }
     }
     // Hard-delete child purchase_items
     tx.execute("DELETE FROM purchase_items WHERE purchase_id = ?1", params![id])
@@ -2223,6 +2365,10 @@ pub fn update_purchase(
     input: NewPurchase,
 ) -> Result<Purchase, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
+
+    let old_purchase_date: String = conn.query_row("SELECT date FROM purchases WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !old_purchase_date.is_empty() { ensure_not_locked(&conn, &old_purchase_date)?; }
     if input.items.is_empty() {
         return Err("أضف صنف واحد على الأقل للمشتريات".into());
     }
@@ -2244,6 +2390,7 @@ pub fn update_purchase(
             params![qty, pid],
         )
         .map_err(|e| e.to_string())?;
+        log_stock_movement(&tx, &old_purchase_date, pid, "purchase_update_restore_out", "purchase", id, -qty, None);
     }
     tx.execute("DELETE FROM purchase_items WHERE purchase_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
@@ -2282,6 +2429,7 @@ pub fn update_purchase(
             params![it.quantity, it.cost_price, it.product_id],
         )
         .map_err(|e| e.to_string())?;
+        log_stock_movement(&tx, &input.date, it.product_id, "purchase_update_in", "purchase", id, it.quantity, None);
         total += subtotal;
     }
 
@@ -2504,6 +2652,7 @@ pub fn create_purchase_return(
     input: NewPurchaseReturn,
 ) -> Result<PurchaseReturn, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
     if input.items.is_empty() {
         return Err("أضف صنف واحد على الأقل لمردود المشتريات".into());
     }
@@ -2557,7 +2706,7 @@ pub fn create_purchase_return(
     let mut total = 0.0;
     for it in &input.items {
         if it.quantity <= 0.0 {
-            return Err("الكمية يجب أن تكون أكبر من صفر".into());
+            return Err("?????? ??? ?? ???? ???? ?? ???".into());
         }
         let subtotal = crate::utils::money(it.quantity * it.cost_price);
         tx.execute(
@@ -2566,11 +2715,40 @@ pub fn create_purchase_return(
             params![return_id, it.product_id, it.quantity, it.cost_price],
         )
         .map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE products SET quantity = MAX(0, quantity - ?1), cost_price = ?2 WHERE id = ?3",
-            params![it.quantity, it.cost_price, it.product_id],
-        )
-        .map_err(|e| e.to_string())?;
+        let has_components: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM product_components WHERE composite_product_id = ?1",
+                params![it.product_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_components > 0 {
+            let mut stmt = tx
+                .prepare("SELECT component_product_id, quantity_per_unit FROM product_components WHERE composite_product_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let comps: Vec<(i64, f64)> = stmt
+                .query_map(params![it.product_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(stmt);
+            for (comp_id, qty_per) in comps {
+                let delta = it.quantity * qty_per;
+                tx.execute(
+                    "UPDATE products SET quantity = MAX(0, quantity - ?1) WHERE id = ?2",
+                    params![delta, comp_id],
+                )
+                .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &input.date, comp_id, "purchase_return_out_component", "purchase_return", return_id, -delta, None);
+            }
+        } else {
+            tx.execute(
+                "UPDATE products SET quantity = MAX(0, quantity - ?1), cost_price = ?2 WHERE id = ?3",
+                params![it.quantity, it.cost_price, it.product_id],
+            )
+            .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &input.date, it.product_id, "purchase_return_out", "purchase_return", return_id, -it.quantity, None);
+        }
         total += subtotal;
     }
 
@@ -2652,7 +2830,7 @@ pub fn list_sale_returns(
     let conn = get_db(&state)?;
     let sql = "
         SELECT sr.id, sr.invoice_no, sr.date, sr.total, sr.discount, sr.additional,
-               sr.warehouse_id, w.name, sr.customer_name, sr.customer_id, sr.payment_method,
+               sr.warehouse_id, w.name, sr.customer_name, sr.customer_id, sr.sale_id, sr.payment_method,
                sr.notes, sr.employee_id, e.name
         FROM sale_returns sr
         LEFT JOIN warehouses w ON w.id = sr.warehouse_id
@@ -2674,10 +2852,11 @@ pub fn list_sale_returns(
                 warehouse_name: r.get(7)?,
                 customer_name: r.get(8)?,
                 customer_id: r.get(9)?,
-                payment_method: r.get(10)?,
-                notes: r.get(11)?,
-                employee_id: r.get(12)?,
-                employee_name: r.get(13)?,
+                sale_id: r.get(10)?,
+                payment_method: r.get(11)?,
+                notes: r.get(12)?,
+                employee_id: r.get(13)?,
+                employee_name: r.get(14)?,
                 items: Vec::new(),
             })
         })
@@ -2740,7 +2919,7 @@ pub fn get_sale_return(state: State<AppState>, id: i64) -> Result<SaleReturn, St
     let ret = conn
         .query_row(
             "SELECT sr.id, sr.invoice_no, sr.date, sr.total, sr.discount, sr.additional,
-                    sr.warehouse_id, w.name, sr.customer_name, sr.customer_id, sr.payment_method,
+                    sr.warehouse_id, w.name, sr.customer_name, sr.customer_id, sr.sale_id, sr.payment_method,
                     sr.notes, sr.employee_id, e.name
              FROM sale_returns sr
              LEFT JOIN warehouses w ON w.id = sr.warehouse_id
@@ -2759,10 +2938,11 @@ pub fn get_sale_return(state: State<AppState>, id: i64) -> Result<SaleReturn, St
                     warehouse_name: r.get(7)?,
                     customer_name: r.get(8)?,
                     customer_id: r.get(9)?,
-                    payment_method: r.get(10)?,
-                    notes: r.get(11)?,
-                    employee_id: r.get(12)?,
-                    employee_name: r.get(13)?,
+                    sale_id: r.get(10)?,
+                    payment_method: r.get(11)?,
+                    notes: r.get(12)?,
+                    employee_id: r.get(13)?,
+                    employee_name: r.get(14)?,
                     items: Vec::new(),
                 })
             },
@@ -2800,6 +2980,7 @@ pub fn create_sale_return(
     input: NewSaleReturn,
 ) -> Result<SaleReturn, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
     if input.items.is_empty() {
         return Err("أضف صنف واحد على الأقل لمردود المبيعات".into());
     }
@@ -2814,9 +2995,34 @@ pub fn create_sale_return(
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let discount = input.discount;
     let additional = input.additional.unwrap_or(0.0);
+
+    if let Some(sale_id) = input.sale_id {
+        let exists: i64 = tx
+            .query_row("SELECT COUNT(*) FROM sales WHERE id = ?1 AND (deleted_at IS NULL OR deleted_at = '')", params![sale_id], |r| r.get(0))
+            .unwrap_or(0);
+        if exists == 0 {
+            return Err("?????? ??????? ??? ????? ?? ???????".into());
+        }
+        for it in &input.items {
+            let sold: f64 = tx
+                .query_row("SELECT COALESCE(SUM(quantity),0) FROM sale_items WHERE sale_id = ?1 AND product_id = ?2", params![sale_id, it.product_id], |r| r.get(0))
+                .unwrap_or(0.0);
+            let returned: f64 = tx
+                .query_row(
+                    "SELECT COALESCE(SUM(sri.quantity),0) FROM sale_return_items sri JOIN sale_returns sr ON sr.id = sri.return_id WHERE sr.sale_id = ?1 AND sri.product_id = ?2",
+                    params![sale_id, it.product_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0.0);
+            if it.quantity > (sold - returned) + 0.0001 {
+                return Err(format!("???? ??????? ?????? ???? ??????? (??????: {}, ????? ??????: {})", sold, returned));
+            }
+        }
+    }
+
     tx.execute(
-        "INSERT INTO sale_returns (date, total, discount, additional, warehouse_id, customer_name, customer_id, payment_method, notes, employee_id)
-         VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO sale_returns (date, total, discount, additional, warehouse_id, customer_name, customer_id, sale_id, payment_method, notes, employee_id)
+         VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             input.date,
             discount,
@@ -2824,6 +3030,7 @@ pub fn create_sale_return(
             input.warehouse_id,
             input.customer_name,
             input.customer_id,
+            input.sale_id,
             payment_method,
             input.notes,
             input.employee_id,
@@ -2835,34 +3042,76 @@ pub fn create_sale_return(
     let mut total = 0.0;
     for it in &input.items {
         if it.quantity <= 0.0 {
-            return Err("الكمية يجب أن تكون أكبر من صفر".into());
+            return Err("?????? ??? ?? ???? ???? ?? ???".into());
         }
-        let _available: f64 = tx
+        let has_components: i64 = tx
             .query_row(
-                "SELECT quantity FROM products WHERE id = ?1",
+                "SELECT COUNT(*) FROM product_components WHERE composite_product_id = ?1",
                 params![it.product_id],
                 |r| r.get(0),
             )
-            .map_err(|_| "منتج غير موجود".to_string())?;
+            .unwrap_or(0);
+        let cost_price: f64 = if has_components > 0 {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT pc.quantity_per_unit, p.cost_price
+                     FROM product_components pc
+                     JOIN products p ON p.id = pc.component_product_id
+                     WHERE pc.composite_product_id = ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let comp_costs: Vec<(f64, f64)> = stmt
+                .query_map(params![it.product_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(stmt);
+            comp_costs.iter().map(|(q, c)| q * c).sum::<f64>()
+        } else {
+            tx.query_row(
+                "SELECT quantity, cost_price FROM products WHERE id = ?1",
+                params![it.product_id],
+                |r| { let _q: f64 = r.get(0)?; r.get(1) },
+            )
+            .map_err(|_| "???? ??? ?????".to_string())?
+        };
         let subtotal = crate::utils::money(it.quantity * it.sell_price);
-        let cost_price: f64 = tx
-            .query_row(
-                "SELECT cost_price FROM products WHERE id = ?1",
-                params![it.product_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT INTO sale_return_items (return_id, product_id, quantity, sell_price, cost_price, item_name)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![return_id, it.product_id, it.quantity, it.sell_price, cost_price, it.item_name],
         )
         .map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
-            params![it.quantity, it.product_id],
-        )
-        .map_err(|e| e.to_string())?;
+        if has_components > 0 {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT component_product_id, quantity_per_unit
+                     FROM product_components WHERE composite_product_id = ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let comps: Vec<(i64, f64)> = stmt
+                .query_map(params![it.product_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(stmt);
+            for (comp_id, qty_per) in comps {
+                let delta = it.quantity * qty_per;
+                tx.execute(
+                    "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
+                    params![delta, comp_id],
+                )
+                .map_err(|e| e.to_string())?;
+                log_stock_movement(&tx, &input.date, comp_id, "sale_return_in_component", "sale_return", return_id, delta, None);
+            }
+        } else {
+            tx.execute(
+                "UPDATE products SET quantity = quantity + ?1 WHERE id = ?2",
+                params![it.quantity, it.product_id],
+            )
+            .map_err(|e| e.to_string())?;
+            log_stock_movement(&tx, &input.date, it.product_id, "sale_return_in", "sale_return", return_id, it.quantity, None);
+        }
         total += subtotal;
     }
 
@@ -2882,7 +3131,7 @@ fn get_sale_return_full(conn: &Connection, id: i64) -> Result<SaleReturn, String
     let ret = conn
         .query_row(
             "SELECT sr.id, sr.invoice_no, sr.date, sr.total, sr.discount, sr.additional,
-                    sr.warehouse_id, w.name, sr.customer_name, sr.customer_id, sr.payment_method,
+                    sr.warehouse_id, w.name, sr.customer_name, sr.customer_id, sr.sale_id, sr.payment_method,
                     sr.notes, sr.employee_id, e.name
              FROM sale_returns sr
              LEFT JOIN warehouses w ON w.id = sr.warehouse_id
@@ -2901,10 +3150,11 @@ fn get_sale_return_full(conn: &Connection, id: i64) -> Result<SaleReturn, String
                     warehouse_name: r.get(7)?,
                     customer_name: r.get(8)?,
                     customer_id: r.get(9)?,
-                    payment_method: r.get(10)?,
-                    notes: r.get(11)?,
-                    employee_id: r.get(12)?,
-                    employee_name: r.get(13)?,
+                    sale_id: r.get(10)?,
+                    payment_method: r.get(11)?,
+                    notes: r.get(12)?,
+                    employee_id: r.get(13)?,
+                    employee_name: r.get(14)?,
                     items: Vec::new(),
                 })
             },
@@ -2969,6 +3219,7 @@ pub fn list_expenses(
 #[tauri::command]
 pub fn create_expense(state: State<AppState>, input: NewExpense) -> Result<Expense, String> {
     let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &input.date)?;
     if input.description.trim().is_empty() {
         return Err("وصف المصروف مطلوب".into());
     }
@@ -2996,6 +3247,8 @@ pub fn create_expense(state: State<AppState>, input: NewExpense) -> Result<Expen
 #[tauri::command]
 pub fn delete_expense(state: State<AppState>, id: i64) -> Result<(), String> {
     let conn = get_db(&state)?;
+    let date: String = conn.query_row("SELECT date FROM expenses WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !date.is_empty() { ensure_not_locked(&conn, &date)?; }
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     conn.execute(
         "UPDATE expenses SET deleted_at = ?1, updated_at = ?1, sync_status = 'pending' WHERE id = ?2",
@@ -3007,6 +3260,57 @@ pub fn delete_expense(state: State<AppState>, id: i64) -> Result<(), String> {
 }
 
 // =============== الموظفين ===============
+
+// =============== Owner Withdrawals (مسحوبات المالك) ===============
+
+#[tauri::command]
+pub fn list_owner_withdrawals(
+    state: State<AppState>,
+    search: Option<String>,
+) -> Result<Vec<OwnerWithdrawal>, String> {
+    let conn = get_db(&state)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, date, amount, reason
+         FROM owner_withdrawals
+         WHERE (?1 IS NULL OR reason LIKE '%' || ?1 || '%' OR CAST(amount AS TEXT) LIKE '%' || ?1 || '%')
+         ORDER BY date DESC, id DESC
+         LIMIT 500"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![search], |r| {
+        Ok(OwnerWithdrawal { id: r.get(0)?, date: r.get(1)?, amount: r.get(2)?, reason: r.get(3)? })
+    }).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_owner_withdrawal(
+    state: State<AppState>,
+    date: String,
+    amount: f64,
+    reason: Option<String>,
+) -> Result<OwnerWithdrawal, String> {
+    let conn = get_db(&state)?;
+    ensure_not_locked(&conn, &date)?;
+    if amount <= 0.0 { return Err("المبلغ يجب أن يكون أكبر من صفر".into()); }
+    let reason_clean = reason.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    conn.execute(
+        "INSERT INTO owner_withdrawals (date, amount, reason) VALUES (?1, ?2, ?3)",
+        params![date, amount, reason_clean],
+    ).map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    add_system_audit_log(&conn, "create", "owner_withdrawal", Some(id), reason_clean.as_deref(), Some(&format!("مسحوبات مالك {}", amount)));
+    Ok(OwnerWithdrawal { id, date, amount, reason: reason_clean })
+}
+
+#[tauri::command]
+pub fn delete_owner_withdrawal(state: State<AppState>, id: i64) -> Result<(), String> {
+    let conn = get_db(&state)?;
+    let date: String = conn.query_row("SELECT date FROM owner_withdrawals WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !date.is_empty() { ensure_not_locked(&conn, &date)?; }
+    conn.execute("DELETE FROM owner_withdrawals WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+    add_system_audit_log(&conn, "delete", "owner_withdrawal", Some(id), None, Some("حذف مسحوبات مالك"));
+    Ok(())
+}
 
 #[tauri::command]
 pub fn list_employees(state: State<AppState>) -> Result<Vec<Employee>, String> {
@@ -3823,6 +4127,38 @@ const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("invoice_footer", "شكرًا لزيارتكم"),
 ];
 
+fn log_stock_movement(
+    conn: &Connection,
+    date: &str,
+    product_id: i64,
+    movement_type: &str,
+    ref_type: &str,
+    ref_id: i64,
+    quantity_change: f64,
+    notes: Option<&str>,
+) {
+    let (before_qty, after_qty): (Option<f64>, Option<f64>) = conn
+        .query_row("SELECT quantity FROM products WHERE id = ?1", params![product_id], |r| r.get::<_, f64>(0))
+        .map(|q| (Some(q - quantity_change), Some(q)))
+        .unwrap_or((None, None));
+    let _ = conn.execute(
+        "INSERT INTO stock_movements (date, product_id, movement_type, ref_type, ref_id, quantity_change, before_qty, after_qty, notes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![date, product_id, movement_type, ref_type, ref_id, quantity_change, before_qty, after_qty, notes],
+    );
+}
+
+fn ensure_not_locked(conn: &Connection, date: &str) -> Result<(), String> {
+    let lock_date: String = conn
+        .query_row("SELECT value FROM settings WHERE key = 'period_lock_date'", [], |r| r.get(0))
+        .unwrap_or_default();
+    let lock_date = lock_date.trim().to_string();
+    if !lock_date.is_empty() && date <= lock_date.as_str() {
+        return Err(format!("الفترة مقفلة حتى {}. لا يمكن تعديل/إضافة مستند بتاريخ {}.", lock_date, date));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_settings(state: State<AppState>) -> Result<Settings, String> {
     let conn = get_db(&state)?;
@@ -3858,6 +4194,7 @@ pub fn get_settings(state: State<AppState>) -> Result<Settings, String> {
             .and_then(|v| v.parse::<f64>().ok())
             .unwrap_or(0.0),
         attendance_url: values.get("attendance_url").cloned().unwrap_or_default(),
+        period_lock_date: values.get("period_lock_date").cloned().unwrap_or_default(),
     })
 }
 
@@ -3872,6 +4209,7 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> Result<Setti
         ("invoice_footer", settings.invoice_footer),
         ("opening_balance", settings.opening_balance.to_string()),
         ("attendance_url", settings.attendance_url),
+        ("period_lock_date", settings.period_lock_date),
     ];
     for (k, v) in items {
         conn.execute(
@@ -4190,7 +4528,10 @@ pub fn get_dashboard(state: State<AppState>) -> Result<Dashboard, String> {
         total_customers,
         total_debts: crate::utils::money(total_debts),
         cash_in_hand: crate::utils::money(
-            opening + cash_collected + payments + receipt_vouchers_total - purchases_total - expenses_total - payment_vouchers_total,
+            opening + cash_collected + payments + receipt_vouchers_total - purchases_total - expenses_total - payment_vouchers_total - {
+                let v: f64 = conn.query_row("SELECT COALESCE(SUM(amount),0) FROM owner_withdrawals", [], |r| r.get(0)).unwrap_or(0.0);
+                v
+            },
         ),
         electronic_balance: crate::utils::money(electronic_balance),
     })
@@ -4595,58 +4936,28 @@ pub fn update_stock_count(
 #[tauri::command]
 pub fn reset_system(state: State<AppState>) -> Result<(), String> {
     let conn = get_db(&state)?;
-    conn.execute_batch(
-        "
-        DELETE FROM service_order_audit_log;
-        DELETE FROM service_order_notes;
-        DELETE FROM service_order_payments;
-        DELETE FROM service_order_parts;
-        DELETE FROM service_order_checklists;
-        DELETE FROM service_order_technicians;
-        DELETE FROM service_order_images;
-        DELETE FROM service_order_status_history;
-        DELETE FROM service_orders;
-        DELETE FROM device_types;
-        DELETE FROM device_brands;
-        DELETE FROM maintenance_settings;
-
-        DELETE FROM warehouse_transfer_items;
-        DELETE FROM warehouse_transfers;
-        DELETE FROM receipt_vouchers;
-        DELETE FROM payment_vouchers;
-
-        DELETE FROM employee_shifts;
-        DELETE FROM shifts;
-
-        DELETE FROM sale_return_items;
-        DELETE FROM sale_returns;
-        DELETE FROM purchase_return_items;
-        DELETE FROM purchase_returns;
-        DELETE FROM purchase_items;
-        DELETE FROM purchases;
-        DELETE FROM sale_items;
-        DELETE FROM sales;
-        DELETE FROM customer_payments;
-        DELETE FROM stock_count_items;
-        DELETE FROM stock_counts;
-        DELETE FROM expenses;
-        DELETE FROM salaries;
-        DELETE FROM vacations;
-        DELETE FROM attendance;
-        DELETE FROM products;
-        DELETE FROM customers;
-        DELETE FROM suppliers;
-        DELETE FROM employees;
-        DELETE FROM categories;
-        DELETE FROM warehouses;
-        DELETE FROM settings;
-        DELETE FROM sync_meta;
-        DELETE FROM branches;
-
-        DELETE FROM sqlite_sequence;
-        ",
-    )
-    .map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| e.to_string())?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    {
+        let mut stmt = tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map_err(|e| e.to_string())?;
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for name in names {
+            let lower = name.to_lowercase();
+            // Keep license/activation related tables if present
+            if lower.contains("license") || lower.contains("activation") {
+                continue;
+            }
+            let sql = format!("DELETE FROM \"{}\";", name.replace('"', "\"\""));
+            tx.execute(&sql, []).map_err(|e| format!("{}: {}", name, e))?;
+        }
+        tx.execute("DELETE FROM sqlite_sequence;", []).ok();
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;").map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -4762,6 +5073,7 @@ pub fn create_receipt_voucher(state: State<AppState>, input: serde_json::Value) 
     let max_no: i64 = conn.query_row("SELECT COALESCE(MAX(CAST(SUBSTR(voucher_no, 5) AS INTEGER)), 0) FROM receipt_vouchers", [], |r| r.get(0)).unwrap_or(0);
     let voucher_no = format!("RC-{:04}", max_no + 1);
     let date = input["date"].as_str().unwrap_or("");
+    ensure_not_locked(&conn, date)?;
     let amount = input["amount"].as_f64().unwrap_or(0.0);
     let source_type = input["source_type"].as_str().unwrap_or("customer");
     let source_id = input["source_id"].as_i64();
@@ -4808,6 +5120,8 @@ pub fn create_receipt_voucher(state: State<AppState>, input: serde_json::Value) 
 #[tauri::command]
 pub fn delete_receipt_voucher(state: State<AppState>, id: i64) -> Result<(), String> {
     let conn = get_db(&state)?;
+    let date: String = conn.query_row("SELECT date FROM receipt_vouchers WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !date.is_empty() { ensure_not_locked(&conn, &date)?; }
     // Reverse customer balance before deleting
     let (source_type, source_id): (String, Option<i64>) = conn.query_row(
         "SELECT source_type, source_id FROM receipt_vouchers WHERE id=?1", params![id],
@@ -4827,6 +5141,10 @@ pub fn delete_receipt_voucher(state: State<AppState>, id: i64) -> Result<(), Str
 #[tauri::command]
 pub fn update_receipt_voucher(state: State<AppState>, id: i64, input: serde_json::Value) -> Result<serde_json::Value, String> {
     let conn = get_db(&state)?;
+    let old_date: String = conn.query_row("SELECT date FROM receipt_vouchers WHERE id=?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !old_date.is_empty() { ensure_not_locked(&conn, &old_date)?; }
+    let new_date_lock = input["date"].as_str().unwrap_or("");
+    ensure_not_locked(&conn, new_date_lock)?;
     let old: (String, Option<i64>, f64) = conn.query_row(
         "SELECT source_type, source_id, amount FROM receipt_vouchers WHERE id=?1", params![id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -4924,6 +5242,7 @@ pub fn create_payment_voucher(state: State<AppState>, input: serde_json::Value) 
     let max_no: i64 = conn.query_row("SELECT COALESCE(MAX(CAST(SUBSTR(voucher_no, 5) AS INTEGER)), 0) FROM payment_vouchers", [], |r| r.get(0)).unwrap_or(0);
     let voucher_no = format!("PY-{:04}", max_no + 1);
     let date = input["date"].as_str().unwrap_or("");
+    ensure_not_locked(&conn, date)?;
     let amount = input["amount"].as_f64().unwrap_or(0.0);
     let dest_type = input["dest_type"].as_str().unwrap_or("supplier");
     let dest_id = input["dest_id"].as_i64();
@@ -4961,6 +5280,8 @@ pub fn create_payment_voucher(state: State<AppState>, input: serde_json::Value) 
 #[tauri::command]
 pub fn delete_payment_voucher(state: State<AppState>, id: i64) -> Result<(), String> {
     let conn = get_db(&state)?;
+    let date: String = conn.query_row("SELECT date FROM payment_vouchers WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !date.is_empty() { ensure_not_locked(&conn, &date)?; }
     conn.execute("DELETE FROM cash_register_movements WHERE reference_id = ?1 AND reference_type = 'payment_voucher'", params![id]).map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM payment_vouchers WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
     Ok(())
@@ -4969,6 +5290,10 @@ pub fn delete_payment_voucher(state: State<AppState>, id: i64) -> Result<(), Str
 #[tauri::command]
 pub fn update_payment_voucher(state: State<AppState>, id: i64, input: serde_json::Value) -> Result<serde_json::Value, String> {
     let conn = get_db(&state)?;
+    let old_date: String = conn.query_row("SELECT date FROM payment_vouchers WHERE id=?1", params![id], |r| r.get(0)).unwrap_or_default();
+    if !old_date.is_empty() { ensure_not_locked(&conn, &old_date)?; }
+    let new_date_lock = input["date"].as_str().unwrap_or("");
+    ensure_not_locked(&conn, new_date_lock)?;
     // Reverse old cash register movement
     conn.execute("DELETE FROM cash_register_movements WHERE reference_id = ?1 AND reference_type = 'payment_voucher'", params![id]).map_err(|e| e.to_string())?;
 
@@ -6321,7 +6646,7 @@ pub fn print_barcode_label(
              $doc.OriginAtMargins = $false\n\
              $doc.DefaultPageSettings.Margins = (New-Object System.Drawing.Printing.Margins(5,5,5,5))\n\
              if ('{printer_name_esc}') {{ try {{ $doc.PrinterSettings.PrinterName = '{printer_name_esc}' }} catch {{}} }}\n\
-             $copiesLeft = {qty_i32}\n\
+             $script:copiesLeft = {qty_i32}\n\
              $doc.Add_PrintPage({{ param($sender, $e)\n\
                $g = $e.Graphics\n\
                $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit\n\
@@ -6376,8 +6701,8 @@ pub fn print_barcode_label(
                  $priceStr = [math]::Round({price}, 2).ToString('F2') + ' EGP'\n\
                  $g.DrawString($priceStr, $font, $brush, $cx, $y, $fmt)\n\
                }}\n\
-               $copiesLeft -= 1\n\
-               if ($copiesLeft -gt 0) {{ $e.HasMorePages = $true }} else {{ $e.HasMorePages = $false }}\n\
+               $script:copiesLeft -= 1\n\
+               if ($script:copiesLeft -gt 0) {{ $e.HasMorePages = $true }} else {{ $e.HasMorePages = $false }}\n\
              }})\n\
              $doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController\n\
              $doc.Print()\n\

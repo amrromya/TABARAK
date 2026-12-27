@@ -358,20 +358,23 @@ export async function printSaleReceipt(params: {
 export async function printBarcodeLabel(params: {
   barcodeImageBase64: string; productName: string; barcodeValue: string;
   price: number; storeName: string; quantity: number;
+  widthMm?: number; heightMm?: number;
+  showName?: boolean; showPrice?: boolean; showBarcode?: boolean; showStore?: boolean;
+  printerName?: string;
 }) {
   const template = getActiveBarcodeTemplate();
-  const printerName = resolvePrinter("barcode_label");
+  const printerName = params.printerName || resolvePrinter("barcode_label");
   const qty = Math.max(params.quantity, 1);
 
   await api.printBarcodeLabel({
     ...params,
     quantity: qty,
-    widthMm: template.widthMm,
-    heightMm: template.heightMm,
-    showName: template.showName,
-    showPrice: template.showPrice,
-    showBarcode: template.showBarcode,
-    showStore: template.showStoreName,
+    widthMm: params.widthMm ?? template.widthMm,
+    heightMm: params.heightMm ?? template.heightMm,
+    showName: params.showName ?? template.showName,
+    showPrice: params.showPrice ?? template.showPrice,
+    showBarcode: params.showBarcode ?? template.showBarcode,
+    showStore: params.showStore ?? template.showStoreName,
     printerName,
   });
 }
@@ -414,7 +417,7 @@ export async function generateBarcodeImage(value: string, type?: BarcodeType): P
 
 export async function generateAndPrintBarcode(product: {
   id: number; name: string; barcode?: string | null; sell_price: number; quantity: number; sku?: string | null;
-}) {
+}, labelCount = 1) {
   const raw = (product.barcode || "").trim();
   const barcodeValue = raw || (product.id > 0 ? String(product.id) : "");
   if (!barcodeValue || barcodeValue === "0") {
@@ -430,7 +433,7 @@ export async function generateAndPrintBarcode(product: {
     barcodeValue,
     price: product.sell_price,
     storeName,
-    quantity: product.quantity > 0 ? product.quantity : 1,
+    quantity: Math.max(1, Math.floor(Number(labelCount) || 1)),
   });
 }
 

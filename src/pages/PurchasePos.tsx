@@ -4,7 +4,7 @@ import { t } from "../i18n";
 import { getPrintSettings } from "../utils/directPrint";
 import { ProductCard } from "../components/ProductCard";
 import { InvoiceBar, type DiscountType } from "../components/InvoiceBar";
-import { PrintBarcode } from "../components/PrintBarcode";
+import { BarcodePrintModal, type BarcodePrintItem } from "../components/BarcodePrintModal";
 import { PrintPurchaseReturn } from "../components/PrintPurchaseReturn";
 import { PrintPurchaseThermal } from "../components/PrintPurchaseThermal";
 import { ProductMovements } from "../components/ProductMovements";
@@ -65,7 +65,7 @@ export function PurchasePos({ onBack }: { onBack: () => void }) {
 
   const [currentId, setCurrentId] = useState<number | null>(null);
   const [history, setHistory] = useState<Purchase[]>([]);
-  const [showBarcode, setShowBarcode] = useState(false);
+  const [barcodeItems, setBarcodeItems] = useState<BarcodePrintItem[] | null>(null);
 
   const [showMovements, setShowMovements] = useState(false);
   const [movementProduct, setMovementProduct] = useState<Product | null>(null);
@@ -521,7 +521,7 @@ export function PurchasePos({ onBack }: { onBack: () => void }) {
           </button>
           <button
             className="btn pos-nav-btn"
-            onClick={() => setShowBarcode(true)}
+            onClick={() => setBarcodeItems(lines.map((l) => { const p = products.find((x)=>x.id===l.product_id); return { id: p?.id ?? l.product_id, name: l.name, barcode: p?.barcode ?? '', sell_price: p?.sell_price ?? l.cost_price, quantity: Math.max(1, Math.floor(Number(l.quantity)||1)) }; }))}
             title={t("barcodePrint")}
             disabled={lines.length === 0}
           >
@@ -1018,19 +1018,11 @@ export function PurchasePos({ onBack }: { onBack: () => void }) {
         />
       )}
 
-      {showBarcode && (
-        <PrintBarcode
-          cards={lines.map((l) => {
-            const p = products.find((x) => x.id === l.product_id);
-            return {
-              id: p?.id ?? l.product_id,
-              name: l.name,
-              barcode: p?.barcode ?? "",
-              price: p?.sell_price,
-            };
-          })}
-          storeName={settings?.store_name || t("appTitle")}
-          onClose={() => setShowBarcode(false)}
+      {barcodeItems && (
+        <BarcodePrintModal
+          title="طباعة باركود أصناف فاتورة الشراء"
+          items={barcodeItems}
+          onClose={() => setBarcodeItems(null)}
         />
       )}
 

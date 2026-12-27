@@ -167,6 +167,142 @@ function readRemember(): boolean {
   return localStorage.getItem(REMEMBER_KEY) === "1";
 }
 
+function LoginMascot({
+  mode,
+}: {
+  mode: "idle" | "password" | "peek" | "success" | "error";
+}) {
+  const cover = mode === "password";
+  const peek = mode === "peek";
+  const happy = mode === "success";
+  const error = mode === "error";
+  const eyeY = 64;
+  const eyeOpen = !cover && !happy;
+  const mouth = error
+    ? "M93 92 Q100 87 107 92"
+    : happy
+    ? "M92 89 Q100 98 108 89"
+    : peek
+    ? "M95 91 Q100 94 105 91"
+    : "M94 91 Q100 95 106 91";
+  return (
+    <div className={`login-mascot ${mode}`} aria-hidden="true">
+      <div className="login-mascot-text">
+        {error ? "⚠️ بيانات الدخول غير صحيحة" : cover ? "🔒 سرّية تامة… أنا مش شايف" : peek ? "👀 لحظة تأكيد" : happy ? "✅ تم! أهلاً بك" : "🤖 مساعد الحسابات جاهز"}
+      </div>
+      <svg viewBox="0 0 220 180" width="160" height="130" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="rbBody" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#8ea2ff" />
+            <stop offset="100%" stopColor="#5b6fe6" />
+          </linearGradient>
+          <linearGradient id="rbFace" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#f8fbff" />
+            <stop offset="100%" stopColor="#e7eefc" />
+          </linearGradient>
+          <linearGradient id="rbDark" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#3f4c7a" />
+            <stop offset="100%" stopColor="#2b355d" />
+          </linearGradient>
+          <filter id="rbShadow" x="-10%" y="-10%" width="130%" height="145%">
+            <feDropShadow dx="0" dy="6" stdDeviation="4" floodColor="#1e293b" floodOpacity="0.18" />
+          </filter>
+        </defs>
+
+        {/* antenna */}
+        <line x1="110" y1="30" x2="110" y2="12" stroke="#7c8cff" strokeWidth="3.2" strokeLinecap="round" />
+        <circle cx="110" cy="9" r="5.5" fill={error ? "#ef4444" : happy ? "#10b981" : "#ffd86b"} stroke="#fff" strokeWidth="1.5" />
+        <circle cx="110" cy="9" r="9" fill="none" stroke={error ? "#fecaca" : happy ? "#a7f3d0" : "#fde68a"} strokeWidth="1" opacity=".9" />
+
+        {/* side ears/sensors */}
+        <rect x="38" y="62" rx="6" ry="6" width="12" height="24" fill="#6f82ef" />
+        <rect x="170" y="62" rx="6" ry="6" width="12" height="24" fill="#6f82ef" />
+
+        {/* head */}
+        <g filter="url(#rbShadow)">
+          <rect x="50" y="30" rx="30" ry="30" width="120" height="98" fill="url(#rbBody)" />
+          <rect x="62" y="42" rx="22" ry="22" width="96" height="74" fill="url(#rbFace)" />
+        </g>
+
+        {/* screen glare */}
+        <path d="M72 48 H128 A14 14 0 0 1 142 62 V66 H72 Z" fill="#ffffff" opacity=".35" />
+
+        {/* eyes */}
+        <g>
+          {eyeOpen && !error && (
+            <>
+              <rect x="79" y={eyeY - 7} rx="6" width="14" height="14" fill="#2f365f" />
+              <rect x="127" y={eyeY - 7} rx="6" width="14" height="14" fill="#2f365f" />
+              <circle cx="84" cy={eyeY - 2} r="2" fill="#8ff0ff" />
+              <circle cx="132" cy={eyeY - 2} r="2" fill="#8ff0ff" />
+              <circle cx="88" cy={eyeY + 2} r="1.1" fill="#fff" opacity=".9" />
+              <circle cx="136" cy={eyeY + 2} r="1.1" fill="#fff" opacity=".9" />
+            </>
+          )}
+          {happy && !cover && (
+            <>
+              <path d="M78 66 Q86 58 94 66" fill="none" stroke="#2f365f" strokeWidth="2.8" strokeLinecap="round" />
+              <path d="M126 66 Q134 58 142 66" fill="none" stroke="#2f365f" strokeWidth="2.8" strokeLinecap="round" />
+            </>
+          )}
+          {error && !cover && (
+            <>
+              <path d="M79 58 L93 72 M93 58 L79 72" fill="none" stroke="#ef4444" strokeWidth="2.6" strokeLinecap="round" />
+              <path d="M127 58 L141 72 M141 58 L127 72" fill="none" stroke="#ef4444" strokeWidth="2.6" strokeLinecap="round" />
+            </>
+          )}
+          {cover && (
+            <>
+              <path d="M78 66 Q86 70 94 66" fill="none" stroke="#64748b" strokeWidth="2.4" strokeLinecap="round" />
+              <path d="M126 66 Q134 70 142 66" fill="none" stroke="#64748b" strokeWidth="2.4" strokeLinecap="round" />
+            </>
+          )}
+        </g>
+
+        {/* glasses */}
+        <g opacity=".75">
+          <circle cx="86" cy="64" r="13" fill="none" stroke="#7c8cff" strokeWidth="2" />
+          <circle cx="134" cy="64" r="13" fill="none" stroke="#7c8cff" strokeWidth="2" />
+          <line x1="99" y1="64" x2="121" y2="64" stroke="#7c8cff" strokeWidth="2" />
+        </g>
+
+        {/* mouth */}
+        <path d={mouth} fill="none" stroke="#4b567a" strokeWidth="2.8" strokeLinecap="round" style={{ transition: "all .18s ease" }} />
+
+        {/* calculator badge / body hint */}
+        <g>
+          <rect x="87" y="124" rx="10" ry="10" width="46" height="28" fill="url(#rbDark)" />
+          <rect x="92" y="129" rx="2" width="10" height="4" fill="#86efac" />
+          <rect x="104" y="129" rx="2" width="10" height="4" fill="#93c5fd" />
+          <rect x="116" y="129" rx="2" width="12" height="4" fill="#fde68a" />
+          <circle cx="97" cy="142" r="2.2" fill="#c7d2fe" />
+          <circle cx="105" cy="142" r="2.2" fill="#c7d2fe" />
+          <circle cx="113" cy="142" r="2.2" fill="#c7d2fe" />
+          <circle cx="123" cy="142" r="2.8" fill="#fca5a5" />
+        </g>
+
+        {/* arms */}
+        <g>
+          <g style={{ transformOrigin: "58px 126px", transition: "transform .28s cubic-bezier(.2,.9,.2,1)", transform: cover ? "translate(28px,-44px) rotate(-22deg)" : peek ? "translate(18px,-30px) rotate(-12deg)" : "translate(0,0) rotate(0deg)" }}>
+            <path d="M58 126 C42 124 34 114 38 104" fill="none" stroke="#6f82ef" strokeWidth="10" strokeLinecap="round" />
+            <circle cx="38" cy="101" r="10" fill="#8ea2ff" stroke="#6f82ef" strokeWidth="1.5" />
+          </g>
+          <g style={{ transformOrigin: "162px 126px", transition: "transform .28s cubic-bezier(.2,.9,.2,1)", transform: cover ? "translate(-28px,-44px) rotate(22deg)" : peek ? "translate(-18px,-30px) rotate(12deg)" : "translate(0,0) rotate(0deg)" }}>
+            <path d="M162 126 C178 124 186 114 182 104" fill="none" stroke="#6f82ef" strokeWidth="10" strokeLinecap="round" />
+            <circle cx="182" cy="101" r="10" fill="#8ea2ff" stroke="#6f82ef" strokeWidth="1.5" />
+          </g>
+        </g>
+
+        {/* chest coins icon */}
+        <g opacity=".95">
+          <circle cx="110" cy="112" r="10" fill="#eef2ff" />
+          <text x="110" y="116" textAnchor="middle" fontSize="12" fontWeight="800" fill="#5b6fe6">$</text>
+        </g>
+      </svg>
+    </div>
+  );
+}
+
 export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -187,6 +323,7 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
   const [autoLogin, setAutoLogin] = useState(() => localStorage.getItem(AUTO_LOGIN_KEY) !== null);
   const [appVersion, setAppVersion] = useState("");
   const [loginReady, setLoginReady] = useState(false);
+  const [passwordFocused, setPasswordFocused] = useState(false);
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const autoTried = useRef(false);
@@ -270,6 +407,9 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
     () => accounts.find((a) => a.id === selectedId) || null,
     [accounts, selectedId]
   );
+
+  const mascotMode: "idle" | "password" | "peek" | "success" | "error" =
+    submitting ? "success" : error || setupMsg ? "error" : passwordFocused && showPassword ? "peek" : passwordFocused ? "password" : "idle";
 
   const persistSession = (account: Account) => {
     if (remember) {
@@ -445,10 +585,16 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
 
           {firstRun ? (
             <form onSubmit={handleFirstRun} className="login-form">
-              <div className="login-header">
-                <span className="login-header-badge">🚀</span>
-                <h2>{t("firstRun")}</h2>
+              <div className="login-top-row">
+                <div className="login-top-row-text">
+                  <div className="login-header" style={{ marginBottom: 0 }}>
+                    <h2>{t("firstRun")}</h2>
                 <p>{t("minPassword")}</p>
+              </div>
+                </div>
+                <div className="login-top-row-mascot">
+                  <LoginMascot mode={mascotMode} />
+                </div>
               </div>
 
               <div className="form-group">
@@ -479,7 +625,8 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
                     onChange={(e) => setAdminPass(e.target.value)}
                     onKeyUp={onCaps}
                     onKeyDown={onCaps}
-                    onBlur={() => setCapsLock(false)}
+                    onFocus={() => setPasswordFocused(true)}
+                    onBlur={() => { setCapsLock(false); setPasswordFocused(false); }}
                     placeholder={t("minPassword")}
                     className="login-input"
                     autoComplete="new-password"
@@ -487,6 +634,7 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
                   <button
                     type="button"
                     className="login-eye"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? t("hidePassword") : t("showPassword")}
                     title={showPassword ? t("hidePassword") : t("showPassword")}
@@ -514,7 +662,8 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
                     onChange={(e) => setAdminPass2(e.target.value)}
                     onKeyUp={onCaps}
                     onKeyDown={onCaps}
-                    onBlur={() => setCapsLock(false)}
+                    onFocus={() => setPasswordFocused(true)}
+                    onBlur={() => { setCapsLock(false); setPasswordFocused(false); }}
                     placeholder={t("reenterPassword")}
                     className="login-input"
                     autoComplete="new-password"
@@ -536,10 +685,16 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
             </form>
           ) : (
             <form onSubmit={handleLogin} className="login-form">
-              <div className="login-header">
-                <span className="login-header-badge">👋</span>
-                <h2>{t("welcomeBack")}</h2>
+              <div className="login-top-row">
+                <div className="login-top-row-text">
+                  <div className="login-header" style={{ marginBottom: 0 }}>
+                    <h2>{t("welcomeBack")}</h2>
                 <p>{t("signInSubtitle")}</p>
+              </div>
+                </div>
+                <div className="login-top-row-mascot">
+                  <LoginMascot mode={mascotMode} />
+                </div>
               </div>
 
               <div className="form-group">
@@ -609,7 +764,8 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
                     onChange={(e) => setPassword(e.target.value)}
                     onKeyUp={onCaps}
                     onKeyDown={onCaps}
-                    onBlur={() => setCapsLock(false)}
+                    onFocus={() => setPasswordFocused(true)}
+                    onBlur={() => { setCapsLock(false); setPasswordFocused(false); }}
                     placeholder={t("enterPassword")}
                     className="login-input"
                     autoComplete="current-password"
@@ -618,6 +774,7 @@ export function LoginScreen({ onLogin }: { onLogin: (account: Account) => void }
                   <button
                     type="button"
                     className="login-eye"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? t("hidePassword") : t("showPassword")}
                     title={showPassword ? t("hidePassword") : t("showPassword")}

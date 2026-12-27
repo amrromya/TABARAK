@@ -38,6 +38,8 @@ pub struct Product {
     pub composite_category_id: Option<i64>,
     pub composite_category_name: Option<String>,
     pub product_type: String,
+    #[serde(default)]
+    pub expiry_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +101,7 @@ pub struct Settings {
     pub invoice_footer: String,
     pub opening_balance: f64,
     pub attendance_url: String,
+    pub period_lock_date: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +156,7 @@ pub struct SaleReturn {
     pub warehouse_name: Option<String>,
     pub customer_name: Option<String>,
     pub customer_id: Option<i64>,
+    pub sale_id: Option<i64>,
     pub payment_method: String,
     pub notes: Option<String>,
     pub employee_id: Option<i64>,
@@ -176,6 +180,7 @@ pub struct NewSaleReturn {
     pub warehouse_id: Option<i64>,
     pub customer_name: Option<String>,
     pub customer_id: Option<i64>,
+    pub sale_id: Option<i64>,
     pub payment_method: Option<String>,
     pub notes: Option<String>,
     pub employee_id: Option<i64>,
@@ -289,6 +294,14 @@ pub struct Expense {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnerWithdrawal {
+    pub id: i64,
+    pub date: String,
+    pub amount: f64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Employee {
     pub id: i64,
     pub name: String,
@@ -363,6 +376,8 @@ pub struct NewProduct {
     pub composite_category_id: Option<i64>,
     #[serde(default)]
     pub product_type: String,
+    #[serde(default)]
+    pub expiry_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

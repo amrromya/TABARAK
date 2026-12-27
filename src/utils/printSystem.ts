@@ -1028,6 +1028,7 @@ export interface StyledReceiptData {
   footerText?: string | null;
   thankYouText?: string;
   logo?: string;
+  qrData?: string;
 }
 
 export interface ReceiptDisplay {
@@ -1077,216 +1078,179 @@ function paymentLabel(method?: string | null): string {
   }
 }
 
-export function generateStyledReceiptHTML(data: StyledReceiptData): string {
+export async function generateStyledReceiptHTML(data: StyledReceiptData): Promise<string> {
   const pro = getProfessionalPrintSettings();
   const disp = getReceiptDisplay();
-  const paper = data.paper || "80mm";
+  const docCfg = pro.documents?.sales_invoice;
+  const paper = data.paper || docCfg?.paperSize || "80mm";
   const isThermal = paper === "58mm" || paper === "80mm";
-  const bodyWidth =
-    paper === "58mm" ? "58mm" : paper === "80mm" ? "80mm" : paper === "A5" ? "148mm" : "210mm";
-  // Chromium يتجاهل `size: 80mm auto` ويحول الورق إلى Letter، لذا نحدد الطول صراحةً.
-  const pageHeight = isThermal ? "400mm" : paper === "A5" ? "210mm" : "297mm";
+  const isA5 = paper === "A5";
+  const bodyWidth = paper === "58mm" ? "58mm" : paper === "80mm" ? "80mm" : isA5 ? "148mm" : "210mm";
+  const pageHeight = isThermal ? "400mm" : isA5 ? "210mm" : "297mm";
 
-  const fontSize = disp.fontSize || 10;
+  const baseFont = disp.fontSize || (isThermal ? 10 : 12);
   const align = disp.align || "center";
   const isReturn = data.theme === "return";
-  const accent = isReturn ? "#dc2626" : "#0f3460";
-  const tint = isReturn ? "#fef2f2" : "#f8f9fc";
+  const accent = isReturn ? "#b91c1c" : (docCfg?.colors?.primary || "#0f3460");
+  const accentSoft = isReturn ? "#fef2f2" : "#f8fafc";
+  const textColor = docCfg?.colors?.text || "#111827";
+  const muted = docCfg?.colors?.muted || "#6b7280";
+  const border = docCfg?.colors?.border || "#dbe3ee";
   const currency = data.currency || "ج.م";
 
   const items = (data.items || [])
     .filter((it) => !(Number(it.price) === 0 && !it.name))
-    .map((it) => {
-      const name = String(it.name || "").substring(0, isThermal ? 18 : 35);
+    .map((it, idx) => {
+      const name = String(it.name || "").substring(0, isThermal ? 20 : 40);
+      const qty = Number((it as any).quantity ?? (it as any).qty ?? 0) || 0;
+      const price = Number(it.price) || 0;
+      const total = Number(it.total ?? qty * price) || 0;
       return `<tr>
-          <td style="padding:3px 0;border-bottom:1px solid #eee">${escapeHtml(name)}</td>
-          <td style="padding:3px 4px;border-bottom:1px solid #eee;text-align:center">${escapeHtml(String(it.quantity))}</td>
-          <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center">${Number(it.price).toFixed(2)}</td>
-          <td style="padding:3px 0;border-bottom:1px solid #eee;text-align:center;font-weight:700">${Number(it.total).toFixed(2)}</td>
-        </tr>`;
+        <td class="col-idx">${idx + 1}</td>
+        <td class="col-name">${escapeHtml(name)}</td>
+        <td class="col-qty">${qty % 1 === 0 ? qty : qty.toFixed(2)}</td>
+        <td class="col-price">${price.toFixed(2)}</td>
+        <td class="col-total">${total.toFixed(2)}</td>
+      </tr>`;
     })
     .join("");
 
-  const pad = isThermal ? "4mm" : "12mm";
-  const headerSize = isThermal ? fontSize + 6 : fontSize + 12;
-  const titleSize = isThermal ? fontSize + 2 : fontSize + 5;
+  const pad = isThermal ? "3mm" : isA5 ? "8mm" : "10mm";
   const logo = data.logo !== undefined ? data.logo : pro.companyInfo?.logo || "";
-  const storeName = data.storeName || pro.companyInfo?.nameAr || "تبارك";
+  const storeName = data.storeName || pro.companyInfo?.nameAr || "متجري";
   const phone = data.phone ?? pro.companyInfo?.phone ?? "";
   const address = data.address ?? pro.companyInfo?.address ?? "";
-  const thankYou = data.thankYouText || disp.thankYouText;
+  const thankYou = data.thankYouText || disp.thankYouText || "شكراً لتعاملكم معنا";
   const payMethod = paymentLabel(data.paymentMethod);
+  const docTitle = data.docTitle || (isReturn ? "مرتجع مبيعات" : "فاتورة بيع");
+  const subTotal = Number(data.total || 0);
+  const discount = Number(data.discount || 0);
+  const additional = Number(data.additional || 0);
+  const net = Number(data.netTotal || 0);
 
+
+  let qrImg = "";
+  let qrPx = Math.max(64, Math.min(240, Number(pro.qrConfig?.size) || 110));
+  try {
+    const qrEnabled = !!(pro.qrConfig?.enabled || pro.thermalConfig?.printQR);
+    const qrPayload = data.qrData || (qrEnabled
+      ? [storeName, `INV:${data.invoiceNo ?? ""}`, `DATE:${data.date ?? ""}`, `TOTAL:${net.toFixed(2)} ${currency}`].filter(Boolean).join(" | ")
+      : "");
+    if (qrEnabled && qrPayload) {
+      qrImg = await localQrDataUrl(qrPayload, qrPx, pro.qrConfig?.errorCorrection || "M");
+    }
+  } catch { qrImg = ""; }
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   @page { size: ${bodyWidth} ${pageHeight}; margin: ${isThermal ? "2mm" : "8mm"}; }
   * { margin:0; padding:0; box-sizing:border-box; }
   body {
-    font-family: 'Segoe UI', 'Cairo', Tahoma, Arial, sans-serif;
-    font-size: ${isThermal ? fontSize : fontSize + 1}px;
+    font-family: 'Cairo','Segoe UI',Tahoma,Arial,sans-serif;
+    font-size: ${baseFont}px;
     width: ${bodyWidth};
     margin: 0 auto;
     padding: ${pad};
     direction: rtl;
-    color: #1a1a2e;
+    color: ${textColor};
+    background: #fff;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
-    line-height: 1.5;
+    line-height: 1.45;
   }
-  .invoice-box {
-    border: ${isThermal ? "none" : `2px solid ${accent}`};
-    border-radius: ${isThermal ? "0" : "12px"};
-    padding: ${isThermal ? "2mm" : "8mm"};
-    background: #fff;
-  }
-  .header { text-align: ${align}; margin-bottom: ${isThermal ? "2mm" : "5mm"}; }
-  .store-name {
-    font-size: ${headerSize}px;
-    font-weight: 800;
-    color: ${accent};
-    letter-spacing: 1px;
-    margin-bottom: 2mm;
-  }
-  .store-info { font-size: ${isThermal ? fontSize - 2 : fontSize}px; color: #555; line-height: 1.6; }
-  .divider { border: none; border-top: 2px solid ${accent}; margin: ${isThermal ? "2mm" : "4mm"} 0; }
-  .divider-dashed { border: none; border-top: 1px dashed #ccc; margin: ${isThermal ? "1.5mm" : "3mm"} 0; }
-  .doc-badge {
-    display: inline-block;
-    background: ${accent};
-    color: #fff;
-    padding: ${isThermal ? "1mm 3mm" : "2mm 6mm"};
-    border-radius: 6px;
-    font-size: ${titleSize}px;
-    font-weight: 700;
-    margin: ${isThermal ? "1mm 0" : "2mm 0"};
-    letter-spacing: 0.5px;
-  }
-  .meta-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: ${isThermal ? "1mm" : "2mm"};
-    margin: ${isThermal ? "2mm" : "4mm"} 0;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-  }
-  .meta-item { display: flex; flex-direction: column; }
-  .meta-label { font-size: ${isThermal ? fontSize - 3 : fontSize - 2}px; color: #888; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-  .meta-value { font-weight: 700; color: #1a1a2e; }
-  .items-table { width: 100%; border-collapse: collapse; margin: ${isThermal ? "2mm" : "4mm"} 0; font-size: ${isThermal ? fontSize - 1 : fontSize}px; }
-  .items-table thead th {
-    background: ${accent};
-    color: #fff;
-    padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"};
-    font-weight: 700;
-    font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px;
-    text-align: center;
-  }
-  .items-table tbody tr:nth-child(even) { background: ${tint}; }
-  .items-table td { padding: ${isThermal ? "1.5mm" : "2.5mm"} ${isThermal ? "1mm" : "2mm"}; border-bottom: 1px solid #eee; }
-  .totals-box {
-    margin: ${isThermal ? "2mm" : "5mm"} 0;
-    background: ${tint};
-    border-radius: ${isThermal ? "0" : "8px"};
-    padding: ${isThermal ? "2mm" : "4mm"};
-  }
-  .total-row { display: flex; justify-content: space-between; padding: ${isThermal ? "0.8mm" : "1.5mm"} 0; font-size: ${isThermal ? fontSize - 1 : fontSize}px; }
-  .total-row.grand {
-    font-weight: 800;
-    font-size: ${isThermal ? fontSize + 2 : fontSize + 4}px;
-    color: ${accent};
-    border-top: 2px solid ${accent};
-    padding-top: ${isThermal ? "2mm" : "3mm"};
-    margin-top: ${isThermal ? "1mm" : "2mm"};
-  }
-  .payment-badge {
-    display: inline-block;
-    background: ${isReturn ? "#fef2f2" : "#e8f5e9"};
-    color: ${isReturn ? "#c62828" : "#2e7d32"};
-    padding: ${isThermal ? "1mm 2mm" : "1.5mm 4mm"};
-    border-radius: 4px;
-    font-size: ${isThermal ? fontSize - 1 : fontSize}px;
-    font-weight: 600;
-  }
-  .footer { text-align: center; margin-top: ${isThermal ? "3mm" : "6mm"}; }
-  .footer-line { font-size: ${isThermal ? fontSize - 2 : fontSize - 1}px; color: #888; margin: 1mm 0; }
-  .thank-you { font-size: ${isThermal ? fontSize : fontSize + 2}px; font-weight: 800; color: ${accent}; margin-top: 2mm; }
-  @media print {
-    body { width: ${bodyWidth}; margin: 0; padding: ${isThermal ? "2mm" : "8mm"}; }
-    .invoice-box { border: none; }
-  }
+  .invoice { border:${isThermal ? "none" : `1px solid ${border}`}; border-radius:${isThermal ? "0" : "14px"}; overflow:hidden; background:#fff; }
+  .head { padding:${isThermal ? "2mm 1mm 2.5mm" : "14px 16px 12px"}; border-bottom:${isThermal ? `1px dashed ${border}` : `2px solid ${accent}`}; background:${isThermal ? "#fff" : `linear-gradient(180deg, ${accentSoft}, #fff)`}; }
+  .brand { display:flex; align-items:center; gap:${isThermal ? "2mm" : "12px"}; justify-content:${align === "center" ? "center" : "flex-start"}; flex-direction:${isThermal ? "column" : (align === "center" ? "column" : "row")}; text-align:${align}; }
+  .logo { width:${isThermal ? "22mm" : "64px"}; height:${isThermal ? "22mm" : "64px"}; object-fit:contain; border-radius:10px; border:${isThermal ? "none" : `1px solid ${border}`}; background:#fff; padding:${isThermal ? "0" : "4px"}; }
+  .store-name { font-size:${isThermal ? baseFont + 5 : baseFont + 10}px; font-weight:800; color:${accent}; line-height:1.2; }
+  .store-sub { margin-top:4px; font-size:${isThermal ? baseFont - 2 : baseFont - 1}px; color:${muted}; display:flex; gap:8px; flex-wrap:wrap; justify-content:${align === "center" ? "center" : "flex-start"}; }
+  .doc-row { margin-top:${isThermal ? "2mm" : "10px"}; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .doc-badge { display:inline-flex; align-items:center; gap:6px; background:${accent}; color:#fff; padding:${isThermal ? "1.2mm 3mm" : "7px 14px"}; border-radius:999px; font-size:${isThermal ? baseFont + 1 : baseFont + 3}px; font-weight:800; }
+  .doc-no { font-size:${isThermal ? baseFont - 1 : baseFont}px; color:${muted}; font-weight:700; }
+  .meta { padding:${isThermal ? "2mm 1mm" : "12px 16px"}; display:grid; grid-template-columns:${isThermal ? "1fr 1fr" : "repeat(4,minmax(0,1fr))"}; gap:${isThermal ? "1.5mm" : "10px"}; border-bottom:1px solid ${border}; background:#fff; }
+  .meta-card { ${isThermal ? "" : `background:${accentSoft}; border:1px solid ${border}; border-radius:10px; padding:8px 10px;`} min-width:0; }
+  .meta-label { display:block; font-size:${isThermal ? baseFont - 3 : baseFont - 2}px; color:${muted}; margin-bottom:2px; font-weight:700; }
+  .meta-value { display:block; font-size:${isThermal ? baseFont - 1 : baseFont}px; color:${textColor}; font-weight:800; word-break:break-word; }
+  .items-wrap { padding:${isThermal ? "1.5mm 0" : "10px 16px"}; }
+  table { width:100%; border-collapse:collapse; font-size:${isThermal ? baseFont - 1 : baseFont}px; }
+  thead th { background:${accent}; color:#fff; padding:${isThermal ? "1.5mm 1mm" : "9px 8px"}; font-weight:800; border:1px solid ${accent}; white-space:nowrap; }
+  tbody td { padding:${isThermal ? "1.4mm 1mm" : "8px 8px"}; border-bottom:1px solid ${border}; vertical-align:top; }
+  tbody tr:nth-child(even) { background:${accentSoft}; }
+  .col-idx { width:${isThermal ? "8%" : "5%"}; text-align:center; color:${muted}; }
+  .col-name { text-align:right; font-weight:600; }
+  .col-qty, .col-price, .col-total { width:${isThermal ? "16%" : "12%"}; text-align:center; white-space:nowrap; }
+  .col-total { font-weight:800; }
+  .summary { padding:${isThermal ? "2mm 0 0" : "0 16px 14px"}; display:flex; justify-content:flex-end; }
+  .totals { width:${isThermal ? "100%" : "min(360px,100%)"}; ${isThermal ? "" : `border:1px solid ${border}; border-radius:12px; background:${accentSoft}; padding:10px 12px;`} }
+  .row { display:flex; justify-content:space-between; gap:10px; padding:${isThermal ? "0.8mm 0" : "6px 0"}; font-size:${isThermal ? baseFont - 1 : baseFont}px; }
+  .row .k { color:${muted}; font-weight:600; }
+  .row .v { font-weight:800; color:${textColor}; }
+  .row.discount .v { color:#b91c1c; }
+  .row.add .v { color:#15803d; }
+  .row.grand { margin-top:${isThermal ? "1.5mm" : "8px"}; padding-top:${isThermal ? "1.5mm" : "10px"}; border-top:2px solid ${accent}; font-size:${isThermal ? baseFont + 2 : baseFont + 4}px; }
+  .row.grand .k, .row.grand .v { color:${accent}; font-weight:900; }
+  .pay { margin-top:${isThermal ? "1.5mm" : "8px"}; display:flex; justify-content:space-between; gap:10px; font-size:${isThermal ? baseFont - 2 : baseFont - 1}px; color:${muted}; }
+  .footer { padding:${isThermal ? "2.5mm 1mm 1mm" : "12px 16px 16px"}; border-top:1px dashed ${border}; text-align:center; }
+  .thanks { font-size:${isThermal ? baseFont + 1 : baseFont + 3}px; font-weight:900; color:${accent}; margin-bottom:4px; }
+  .foot-note { font-size:${isThermal ? baseFont - 2 : baseFont - 1}px; color:${muted}; white-space:pre-wrap; }
+  @media print { body { padding:${isThermal ? "1mm" : "0"}; width:${bodyWidth}; } .invoice { border:${isThermal ? "none" : `1px solid ${border}`}; } }
 </style></head><body>
+  <div class="invoice">
+    <div class="head">
+      <div class="brand">
+        ${logo ? `<img class="logo" src="${escapeAttr(logo)}" alt="logo" />` : ""}
+        <div>
+          <div class="store-name">${escapeHtml(storeName)}</div>
+          <div class="store-sub">
+            ${phone ? `<span>هاتف: ${escapeHtml(String(phone))}</span>` : ""}
+            ${address ? `<span>${phone ? "• " : ""}${escapeHtml(String(address))}</span>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="doc-row">
+        <span class="doc-badge">${escapeHtml(docTitle)}</span>
+        <span class="doc-no">رقم الفاتورة: #${escapeHtml(String(data.invoiceNo ?? ""))}</span>
+      </div>
+    </div>
 
-<div class="invoice-box">
-  <div class="header">
-    ${logo ? `<img src="${escapeAttr(logo)}" alt="logo" style="max-width:${isThermal ? "30mm" : "40mm"};max-height:${isThermal ? "15mm" : "25mm"};object-fit:contain;margin:0 auto ${isThermal ? "1mm" : "3mm"};display:block;" />` : ""}
-    <div class="store-name">${escapeHtml(storeName)}</div>
-    <div class="store-info">
-      ${phone ? `📞 ${escapeHtml(String(phone))}` : ""}
-      ${phone && address ? " | " : ""}
-      ${address ? `📍 ${escapeHtml(String(address))}` : ""}
+    <div class="meta">
+      ${disp.showDate ? `<div class="meta-card"><span class="meta-label">التاريخ</span><span class="meta-value">${escapeHtml(String(data.date ?? ""))}</span></div>` : ""}
+      ${disp.showCustomer ? `<div class="meta-card"><span class="meta-label">العميل</span><span class="meta-value">${escapeHtml(String(data.customerName || "نقدي"))}</span></div>` : ""}
+      ${disp.showPayment && payMethod ? `<div class="meta-card"><span class="meta-label">طريقة الدفع</span><span class="meta-value">${escapeHtml(payMethod)}</span></div>` : ""}
+      ${disp.showEmployee && data.employeeName ? `<div class="meta-card"><span class="meta-label">الموظف</span><span class="meta-value">${escapeHtml(String(data.employeeName))}</span></div>` : ""}
+    </div>
+
+    <div class="items-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="col-idx">#</th>
+            <th class="col-name">الصنف</th>
+            <th class="col-qty">الكمية</th>
+            <th class="col-price">السعر</th>
+            <th class="col-total">الإجمالي</th>
+          </tr>
+        </thead>
+        <tbody>${items || `<tr><td colspan="5" style="padding:12px;text-align:center;color:${muted}">لا توجد أصناف</td></tr>`}</tbody>
+      </table>
+    </div>
+
+    <div class="summary">
+      <div class="totals">
+        <div class="row"><span class="k">المجموع الفرعي</span><span class="v">${subTotal.toFixed(2)} ${escapeHtml(currency)}</span></div>
+        ${discount > 0 ? `<div class="row discount"><span class="k">الخصم</span><span class="v">- ${discount.toFixed(2)} ${escapeHtml(currency)}</span></div>` : ""}
+        ${additional > 0 ? `<div class="row add"><span class="k">إضافات</span><span class="v">+ ${additional.toFixed(2)} ${escapeHtml(currency)}</span></div>` : ""}
+        <div class="row grand"><span class="k">الإجمالي النهائي</span><span class="v">${net.toFixed(2)} ${escapeHtml(currency)}</span></div>
+        ${disp.showPayment && payMethod ? `<div class="pay"><span>الدفع: ${escapeHtml(payMethod)}</span><span>${items ? "" : ""}</span></div>` : ""}
+      </div>
+    </div>
+
+    <div class="footer">
+      ${qrImg ? `<div style="margin:4px auto 8px;text-align:center"><img src="${qrImg}" alt="QR" style="width:${isThermal ? Math.max(18, Math.min(40, Math.round(qrPx * 0.264583))) : qrPx}px;height:${isThermal ? Math.max(18, Math.min(40, Math.round(qrPx * 0.264583))) : qrPx}px;object-fit:contain;display:inline-block" /></div>` : ""}
+      <div class="thanks">${escapeHtml(thankYou)}</div>
+      ${data.footerText ? `<div class="foot-note">${escapeHtml(String(data.footerText))}</div>` : ""}
     </div>
   </div>
-
-  <hr class="divider">
-
-  <div style="text-align:center">
-    <span class="doc-badge">${escapeHtml(data.docTitle || (isReturn ? "مردود" : "فاتورة بيع"))}</span>
-  </div>
-
-  <div class="meta-grid">
-    <div class="meta-item">
-      <span class="meta-label">رقم الفاتورة</span>
-      <span class="meta-value">#${escapeHtml(String(data.invoiceNo))}</span>
-    </div>
-    ${disp.showDate ? `<div class="meta-item">
-      <span class="meta-label">التاريخ</span>
-      <span class="meta-value">${escapeHtml(String(data.date))}</span>
-    </div>` : ""}
-    ${disp.showCustomer ? `<div class="meta-item">
-      <span class="meta-label">العميل</span>
-      <span class="meta-value">${escapeHtml(String(data.customerName || "نقدي"))}</span>
-    </div>` : ""}
-    ${disp.showPayment && payMethod ? `<div class="meta-item">
-      <span class="meta-label">طريقة الدفع</span>
-      <span class="meta-value">${escapeHtml(payMethod)}</span>
-    </div>` : ""}
-    ${disp.showEmployee && data.employeeName ? `<div class="meta-item">
-      <span class="meta-label">الموظف</span>
-      <span class="meta-value">${escapeHtml(String(data.employeeName))}</span>
-    </div>` : ""}
-  </div>
-
-  <hr class="divider-dashed">
-
-  <table class="items-table">
-    <thead><tr>
-      <th style="text-align:right;${isThermal ? "" : "width:45%"}">الصنف</th>
-      <th style="width:15%">الكمية</th>
-      <th style="width:17%">السعر</th>
-      <th style="width:18%">الإجمالي</th>
-    </tr></thead>
-    <tbody>${items}</tbody>
-  </table>
-
-  <div class="totals-box">
-    <div class="total-row"><span>المجموع الفرعي</span><span>${Number(data.total).toFixed(2)}</span></div>
-    ${(data.discount || 0) > 0 ? `<div class="total-row" style="color:#c62828"><span>الخصم</span><span>-${Number(data.discount).toFixed(2)}</span></div>` : ""}
-    ${(data.additional || 0) > 0 ? `<div class="total-row" style="color:#2e7d32"><span>إضافي</span><span>+${Number(data.additional).toFixed(2)}</span></div>` : ""}
-    <div class="total-row grand"><span>الصافي</span><span>${Number(data.netTotal).toFixed(2)} ${escapeHtml(currency)}</span></div>
-  </div>
-
-  ${disp.showPayment && payMethod ? `<div style="text-align:center;margin:2mm 0">
-    <span class="payment-badge">${escapeHtml(payMethod)}</span>
-  </div>` : ""}
-
-  <hr class="divider-dashed">
-
-  <div class="footer">
-    ${data.footerText ? `<div class="footer-line">${escapeHtml(String(data.footerText))}</div>` : ""}
-    <div class="thank-you">${escapeHtml(thankYou)}</div>
-  </div>
-</div>
-
 </body></html>`;
 }
 
