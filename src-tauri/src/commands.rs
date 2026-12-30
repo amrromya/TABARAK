@@ -15,7 +15,44 @@ fn lock(conn: &Mutex<Connection>) -> Result<std::sync::MutexGuard<'_, Connection
 }
 
 fn get_db<'a>(state: &'a State<'_, AppState>) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
-    lock(&state.db)
+    let conn = lock(&state.db)?;
+    crate::utils::register_db_functions(&conn)?;
+    Ok(conn)
+}
+
+/// Build a forgiving, token-based WHERE clause for product search.
+/// Only treats numeric tokens as prices (so text searches never match all 0-price items).
+fn build_product_search_where(search: &Option<String>) -> (String, Vec<String>) {
+    let raw = search.as_deref().unwrap_or("").trim();
+    if raw.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let normalized = crate::utils::normalize_search_text(raw);
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<String> = Vec::new();
+
+    for token in normalized.split_whitespace() {
+        let like = format!("%{}%", crate::utils::escape_like(token));
+        let idx = params.len() + 1;
+        let mut ors = vec![
+            format!("norm(COALESCE(p.name,'')) LIKE ?{idx} ESCAPE '\\'"),
+            format!("norm(COALESCE(p.barcode,'')) LIKE ?{idx} ESCAPE '\\'"),
+            format!("norm(COALESCE(c.name,'')) LIKE ?{idx} ESCAPE '\\'"),
+            format!("norm(COALESCE(w.name,'')) LIKE ?{idx} ESCAPE '\\'"),
+            format!("norm(COALESCE(p.unit,'')) LIKE ?{idx} ESCAPE '\\'"),
+        ];
+        params.push(like);
+        if token.parse::<f64>().is_ok() {
+            let pidx = params.len() + 1;
+            ors.push(format!(
+                "(CAST(p.sell_price AS TEXT) LIKE ?{pidx} ESCAPE '\\' OR CAST(p.cost_price AS TEXT) LIKE ?{pidx} ESCAPE '\\')"
+            ));
+            params.push(format!("{}%", crate::utils::escape_like(token)));
+        }
+        clauses.push(format!("({})", ors.join(" OR ")));
+    }
+
+    (format!(" WHERE {}", clauses.join(" AND ")), params)
 }
 
 // =============== التصنيفات ===============
@@ -323,7 +360,8 @@ pub fn list_products(
     search: Option<String>,
 ) -> Result<Vec<Product>, String> {
     let conn = get_db(&state)?;
-    let sql = "
+    let (where_sql, args) = build_product_search_where(&search);
+    let sql = format!("
         SELECT p.id, p.name, p.barcode, p.category_id, c.name, p.warehouse_id, w.name, p.unit,
                p.cost_price, p.sell_price, p.wholesale_price, p.quantity, p.min_quantity, p.opening_balance,
                p.composite_category_id, cc.name, p.product_type, p.expiry_date
@@ -331,15 +369,11 @@ pub fn list_products(
         LEFT JOIN categories c ON c.id = p.category_id
         LEFT JOIN warehouses w ON w.id = p.warehouse_id
         LEFT JOIN categories cc ON cc.id = p.composite_category_id
-        WHERE (?1 IS NULL OR p.name LIKE '%' || ?1 || '%' OR p.barcode LIKE '%' || ?1 || '%'
-               OR c.name LIKE '%' || ?1 || '%' OR w.name LIKE '%' || ?1 || '%'
-               OR p.unit LIKE '%' || ?1 || '%'
-               OR CAST(p.cost_price AS INTEGER) = CAST(?1 AS INTEGER)
-               OR CAST(p.sell_price AS INTEGER) = CAST(?1 AS INTEGER))
-        ORDER BY p.name COLLATE NOCASE";
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        {where_sql}
+        ORDER BY p.name COLLATE NOCASE");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![search], |r| {
+        .query_map(rusqlite::params_from_iter(args.iter().map(|s| s.as_str())), |r| {
             Ok(Product {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -376,16 +410,20 @@ pub fn list_products_paged(
     let ps = if page_size <= 0 { 50 } else { page_size };
     let offset = (page - 1) * ps;
 
+    let (where_sql, mut args) = build_product_search_where(&search);
     let total: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM products p
-             WHERE (?1 IS NULL OR p.name LIKE '%' || ?1 || '%' OR p.barcode LIKE '%' || ?1 || '%')",
-            params![search],
+            &format!("SELECT COUNT(*) FROM products p {where_sql}"),
+            rusqlite::params_from_iter(args.iter().map(|s| s.as_str())),
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
 
-    let sql = "
+    let limit_idx = args.len() + 1;
+    let offset_idx = args.len() + 2;
+    args.push(ps.to_string());
+    args.push(offset.to_string());
+    let sql = format!("
         SELECT p.id, p.name, p.barcode, p.category_id, c.name, p.warehouse_id, w.name, p.unit,
                p.cost_price, p.sell_price, p.wholesale_price, p.quantity, p.min_quantity, p.opening_balance,
                p.composite_category_id, cc.name, p.product_type, p.expiry_date
@@ -393,12 +431,12 @@ pub fn list_products_paged(
         LEFT JOIN categories c ON c.id = p.category_id
         LEFT JOIN warehouses w ON w.id = p.warehouse_id
         LEFT JOIN categories cc ON cc.id = p.composite_category_id
-        WHERE (?1 IS NULL OR p.name LIKE '%' || ?1 || '%' OR p.barcode LIKE '%' || ?1 || '%')
+        {where_sql}
         ORDER BY p.name COLLATE NOCASE
-        LIMIT ?2 OFFSET ?3";
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        LIMIT ?{limit_idx} OFFSET ?{offset_idx}");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![search, ps, offset], |r| {
+        .query_map(rusqlite::params_from_iter(args.iter().map(|s| s.as_str())), |r| {
             Ok(Product {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -4331,11 +4369,36 @@ pub fn export_backup(state: State<AppState>, path: String) -> Result<(), String>
     let _ = fs::remove_file(&target);
 
     let conn = get_db(&state)?;
-    let mut dst = Connection::open(&target).map_err(|e| e.to_string())?;
-    let backup = Backup::new(&conn, &mut dst).map_err(|e| e.to_string())?;
-    backup
-        .run_to_completion(0, std::time::Duration::from_secs(0), None)
-        .map_err(|e| e.to_string())?;
+    backup_connection_to_file(&conn, &target)
+}
+
+/// إنشاء نسخة احتياطية متسقة وسليمة باستخدام SQLite Online Backup API
+fn backup_connection_to_file(conn: &Connection, target: &PathBuf) -> Result<(), String> {
+    // نقطة تحقق WAL حتى تشمل النسخة كل البيانات المُثبّتة مؤخراً
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
+    let mut dst = Connection::open(target).map_err(|e| e.to_string())?;
+    {
+        // pages_per_step يجب أن يكون > 0؛ القيمة 0 تُفشل النسخة وتترك ملفاً فارغاً
+        let backup = Backup::new(conn, &mut dst).map_err(|e| e.to_string())?;
+        backup
+            .run_to_completion(1000, std::time::Duration::from_millis(5), None)
+            .map_err(|e| e.to_string())?;
+    }
+
+    // التحقق من أن النسخة مكتملة وسليمة قبل إبلاغ المستخدم بالنجاح
+    let tables: i64 = dst
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table'", [], |r| r.get(0))
+        .map_err(|e| format!("فشل التحقق من النسخة الاحتياطية: {e}"))?;
+    if tables < 5 {
+        return Err("النسخة الاحتياطية غير مكتملة، حاول مرة أخرى".into());
+    }
+    let integrity: String = dst
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(|e| format!("فشل فحص سلامة النسخة: {e}"))?;
+    if integrity != "ok" {
+        return Err("النسخة الاحتياطية تالفة، حاول مرة أخرى".into());
+    }
     Ok(())
 }
 
@@ -4353,14 +4416,39 @@ pub fn import_backup(state: State<AppState>, path: String) -> Result<(), String>
     if count == 0 {
         return Err("قاعدة البيانات فارغة أو غير صالحة".into());
     }
+    let has_core: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('products','sales','settings')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has_core < 3 {
+        return Err("الملف ليس نسخة احتياطية صالحة لتطبيق تبارك".into());
+    }
+    let integrity: String = check
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(|_| "الملف ليس قاعدة بيانات صالحة".to_string())?;
+    if integrity != "ok" {
+        return Err("ملف النسخة الاحتياطية تالف".into());
+    }
     drop(check);
 
     let db_path = state.db_path.clone();
+    let mut guard = state.db.lock().map_err(|e| e.to_string())?;
+    // إغلاق الاتصال القديم قبل استبدال الملف (مهم على Windows)
+    *guard = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    // إزالة ملفات WAL/SHM القديمة حتى لا تختلط ببيانات النسخة المستعادة
+    for suffix in ["-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+        let _ = fs::remove_file(p);
+    }
     fs::copy(&src, &db_path).map_err(|e| e.to_string())?;
-    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
-    *conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
+    let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
+    crate::utils::register_db_functions(&conn)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
+    *guard = conn;
     Ok(())
 }
 
@@ -6019,7 +6107,14 @@ pub fn start_auto_backup(state: State<AppState>, backup_path: String, interval_h
             let _ = std::fs::create_dir_all(&backup_dir);
             let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
             let dest = backup_dir.join(format!("tabarak_auto_{}.db", timestamp));
-            let _ = std::fs::copy(&db_path, &dest);
+            // نسخة متسقة عبر SQLite Backup API بدلاً من نسخ الملف مباشرة (آمن مع WAL)
+            if let Ok(src_conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+                if let Ok(mut dst_conn) = Connection::open(&dest) {
+                    if let Ok(backup) = Backup::new(&src_conn, &mut dst_conn) {
+                        let _ = backup.run_to_completion(1000, std::time::Duration::from_millis(5), None);
+                    }
+                }
+            }
             if let Ok(entries) = std::fs::read_dir(&backup_dir) {
                 let mut backups: Vec<_> = entries
                     .filter_map(|e| e.ok())
@@ -7295,4 +7390,86 @@ fn find_localdb() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod backup_search_tests {
+    use super::*;
+
+    #[test]
+    fn backup_creates_valid_non_empty_file_from_wal_db() {
+        let dir = std::env::temp_dir().join(format!("tabarak_backup_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("source.db");
+        let dst_path = dir.join("backup.db");
+        let _ = fs::remove_file(&src_path);
+        let _ = fs::remove_file(&dst_path);
+
+        let conn = Connection::open(&src_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, barcode TEXT, sell_price REAL);
+             CREATE TABLE sales (id INTEGER PRIMARY KEY);
+             CREATE TABLE settings (key TEXT, value TEXT);
+             CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE warehouses (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO products (name, barcode, sell_price) VALUES ('ألبان قليل الدسم', '12345', 12.5);",
+        )
+        .unwrap();
+
+        backup_connection_to_file(&conn, &dst_path).unwrap();
+        assert!(fs::metadata(&dst_path).unwrap().len() > 0);
+
+        let check = Connection::open_with_flags(&dst_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let integrity: String = check.query_row("PRAGMA quick_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let rows: i64 = check.query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+        drop(check);
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn product_search_matches_arabic_names_and_not_zero_price_items() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::utils::register_db_functions(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, barcode TEXT, unit TEXT,
+                                    sell_price REAL, cost_price REAL, category_id INTEGER, warehouse_id INTEGER);
+             CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE warehouses (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO categories VALUES (1, 'ألبان');
+             INSERT INTO warehouses VALUES (1, 'المخزن الرئيسي');
+             INSERT INTO products VALUES
+               (1, 'البان قليل الدسم', '6281001', 'علبه', 14.0, 10.0, 1, 1),
+               (2, 'مياه معدنية', '6281002', 'زجاجه', 0.0, 0.0, NULL, NULL),
+               (3, 'شاي أخضر', '', 'كيس', 25.0, 18.0, NULL, NULL);",
+        )
+        .unwrap();
+
+        let query_sql = |search: &str| {
+            let (where_sql, args) = build_product_search_where(&Some(search.to_string()));
+            let sql = format!(
+                "SELECT p.id FROM products p
+                 LEFT JOIN categories c ON c.id = p.category_id
+                 LEFT JOIN warehouses w ON w.id = p.warehouse_id
+                 {where_sql}"
+            );
+            conn.prepare(&sql)
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(args.iter().map(|s| s.as_str())), |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+
+        assert_eq!(query_sql("أَلْبَان"), vec![1]);
+        assert_eq!(query_sql("البان"), vec![1]);
+        assert_eq!(query_sql("6281002"), vec![2]);
+        assert_eq!(query_sql("شاي"), vec![3]);
+        assert_eq!(query_sql("ألبان"), vec![1]); // category name of product 1
+        assert!(query_sql("غير موجود").is_empty());
+        assert_eq!(query_sql("").len(), 3);
+    }
 }

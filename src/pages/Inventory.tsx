@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { api } from "../api";
 import { BarcodePrintModal } from "../components/BarcodePrintModal";
@@ -78,6 +78,7 @@ export function Inventory({
   const [categories, setCategories] = useState<Category[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -95,23 +96,31 @@ export function Inventory({
   const [barcodeItems, setBarcodeItems] = useState<{id?:number;name:string;barcode?:string|null;sell_price:number;quantity:number}[] | null>(null);
   const notify = useToast();
 
+  const searchSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++searchSeq.current;
     setLoading(true);
     try {
       const [p, c, w] = await Promise.all([
-        api.listProducts(search || undefined),
+        api.listProducts(debouncedSearch || undefined),
         api.listCategories(),
         api.listWarehouses(),
       ]);
+      if (seq !== searchSeq.current) return;
       setProducts(p);
       setCategories(c);
       setWarehouses(w);
     } catch (e) {
-      notify(String(e), "error");
+      if (seq === searchSeq.current) notify(String(e), "error");
     } finally {
-      setLoading(false);
+      if (seq === searchSeq.current) setLoading(false);
     }
-  }, [search, notify]);
+  }, [debouncedSearch, notify]);
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search), 220);
+    return () => clearTimeout(id);
+  }, [search]);
 
   useEffect(() => {
     load();
@@ -346,6 +355,11 @@ export function Inventory({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {search && (
+            <button className="btn sm" title="مسح البحث" onClick={() => setSearch("")}>
+              ✕
+            </button>
+          )}
           <button className="btn" onClick={onOpenCount}>
             📋 {t("temporaryInventoryCount")}
           </button>

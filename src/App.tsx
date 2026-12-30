@@ -198,11 +198,12 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
         defaultPath: `tabarak_backup_${today}.db`,
         filters: [{ name: "Database", extensions: ["db"] }],
       });
-      if (path) {
-        await api.exportBackup(path);
-      }
+      if (!path) return; // إلغاء حفظ النسخة = إلغاء الإغلاق
+      await api.exportBackup(path);
     } catch (e: any) {
       console.error("Backup failed:", e);
+      window.alert(`تعذّر إنشاء النسخة الاحتياطية: ${String(e)}\nلم يتم إغلاق البرنامج، حاول مرة أخرى.`);
+      return;
     }
     try { getCurrentWindow().destroy(); } catch { try { await api.forceExit(); } catch {} }
   };

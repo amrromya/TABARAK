@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { api } from "../api";
 import { getPrintSettings } from "../utils/directPrint";
+import { matchesSearch } from "../utils/search";
 import { generateStyledReceiptHTML, getDocumentConfig, resolvePrinter } from "../utils/printSystem";
 import { PrintSaleReturn } from "../components/PrintSaleReturn";
 import PrintPreview from "../components/PrintPreview";
@@ -248,14 +249,15 @@ export function Pos({ onBack }: { onBack: () => void }) {
   const hasNext = historyIdx > 0;
 
   const filtered = products
-    .filter(
-      (p) =>
-        !search.trim() ||
-        p.name.toLowerCase().includes(search.trim().toLowerCase()) ||
-        (p.barcode ?? "").toLowerCase().includes(search.trim().toLowerCase()) ||
-        (p.category_name ?? "").toLowerCase().includes(search.trim().toLowerCase()) ||
-        (p.warehouse_name ?? "").toLowerCase().includes(search.trim().toLowerCase()) ||
-        (p.unit ?? "").toLowerCase().includes(search.trim().toLowerCase()),
+    .filter((p) =>
+      matchesSearch(search, [
+        p.name,
+        p.barcode,
+        p.category_name,
+        p.warehouse_name,
+        p.unit,
+        String(p.sell_price),
+      ]),
     )
     .slice(0, 20);
 

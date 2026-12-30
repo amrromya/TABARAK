@@ -1,7 +1,7 @@
 use rusqlite::{Connection, params};
 use std::fs;
 use tauri::{App, Manager};
-use crate::utils::ensure_column;
+use crate::utils::{ensure_column, register_db_functions};
 
 pub fn init_db(app: &App) -> Result<Connection, String> {
     let dir = app
@@ -11,6 +11,7 @@ pub fn init_db(app: &App) -> Result<Connection, String> {
     fs::create_dir_all(&dir).map_err(|e| format!("فشل إنشاء مجلد البيانات: {e}"))?;
     let db_path = dir.join("tabarak.db");
     let conn = Connection::open(&db_path).map_err(|e| format!("فشل فتح قاعدة البيانات: {e}"))?;
+    register_db_functions(&conn)?;
     migrate(&conn)?;
     Ok(conn)
 }

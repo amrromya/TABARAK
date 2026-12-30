@@ -27,3 +27,61 @@ pub fn ensure_column(
     }
     Ok(())
 }
+
+/// Normalize Arabic/English text for forgiving search:
+/// unify alef/ya/ta-marbuta forms, strip tashkeel & tatweel, lowercase and collapse spaces.
+pub fn normalize_search_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            'أ' | 'إ' | 'آ' | 'ٱ' | 'ا' => out.push('ا'),
+            'ى' | 'ي' | 'ئ' => out.push('ي'),
+            'ة' | 'ه' | 'ھ' => out.push('ه'),
+            'ؤ' | 'و' => out.push('و'),
+            'ـ' | '\u{064B}'..='\u{065F}' | '\u{0670}' => {}
+            c if c.is_whitespace() => out.push(' '),
+            c => out.extend(c.to_lowercase()),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Escape SQLite LIKE wildcards so user input is treated literally.
+pub fn escape_like(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// Register the `norm(text)` SQL helper on a connection (idempotent).
+pub fn register_db_functions(conn: &Connection) -> Result<(), String> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "norm",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let value = ctx.get::<String>(0)?;
+            Ok(normalize_search_text(&value))
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_arabic_variants() {
+        assert_eq!(normalize_search_text("أَلْبَان قَلِيل الدَّسَم"), "البان قليل الدسم");
+        assert_eq!(normalize_search_text("مُؤسسة"), "موسسه");
+        assert_eq!(normalize_search_text("  ABC   Def  "), "abc def");
+    }
+
+    #[test]
+    fn escape_like_wildcards() {
+        assert_eq!(escape_like("50%_\\off"), "50\\%\\_\\\\off");
+    }
+}
