@@ -153,6 +153,7 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
   });
   const [appVersion, setAppVersion] = useState("");
   const [showCloseDialog, setShowCloseDialog] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
   const [features, setFeatures] = useState<{ dark_mode: boolean; language: boolean; cash_register: boolean; customer_turns: boolean }>(() => {
     try {
       const raw = localStorage.getItem("tabarak_features");
@@ -192,6 +193,8 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
   }, []);
 
   const handleBackupAndClose = async () => {
+    if (backingUp) return;
+    setBackingUp(true);
     try {
       const { save } = await import("@tauri-apps/plugin-dialog");
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -199,14 +202,20 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
         defaultPath: `tabarak_backup_${today}.db`,
         filters: [{ name: "Database", extensions: ["db"] }],
       });
-      if (!path) return; // إلغاء حفظ النسخة = إلغاء الإغلاق
+      if (!path) {
+        setBackingUp(false);
+        return; // إلغاء حفظ النسخة = إلغاء الإغلاق
+      }
       await api.exportBackup(path);
     } catch (e: any) {
+      setBackingUp(false);
       console.error("Backup failed:", e);
       window.alert(`تعذّر إنشاء النسخة الاحتياطية: ${String(e)}\nلم يتم إغلاق البرنامج، حاول مرة أخرى.`);
       return;
     }
-    try { getCurrentWindow().destroy(); } catch { try { await api.forceExit(); } catch {} }
+    setShowCloseDialog(false);
+    // إنهاء العملية بالكامل بعد اكتمال النسخة (وليس إغلاق النافذة الرئيسية فقط)
+    try { await api.forceExit(); } catch { try { await getCurrentWindow().destroy(); } catch {} }
   };
 
   const handleCloseWithoutBackup = async () => {
@@ -473,16 +482,18 @@ function Shell({ account, theme, toggleTheme }: { account: Account; theme: "ligh
             <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
               <button
                 onClick={handleBackupAndClose}
+                disabled={backingUp}
                 style={{
                   padding: "10px 24px", borderRadius: 10, border: "none",
                   background: "#22c55e", color: "#fff", fontSize: 15,
                   fontWeight: 600, cursor: "pointer",
                 }}
               >
-                {t("yesBackup")}
+                {backingUp ? "جارٍ حفظ النسخة..." : t("yesBackup")}
               </button>
               <button
                 onClick={handleCloseWithoutBackup}
+                disabled={backingUp}
                 style={{
                   padding: "10px 24px", borderRadius: 10, border: "none",
                   background: "#ef4444", color: "#fff", fontSize: 15,
