@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Field, Modal, confirmDialog, fmtDate, money, useToast } from "../components/ui";
 import { t } from "../i18n";
-import type { NewSupplier, Settings, Supplier } from "../types";
+import type { NewSupplier, Settings, Supplier, SupplierAccountSummary } from "../types";
 import { printAppHtml } from "../utils/printSystem";
 
 export function SuppliersPage() {
@@ -13,10 +13,10 @@ export function SuppliersPage() {
 
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
-  const [form, setForm] = useState<NewSupplier>({ name: "", phone: "", address: "", credit_limit: 0, notes: "" });
+  const [form, setForm] = useState<NewSupplier>({ name: "", phone: "", address: "", credit_limit: 0, opening_balance: 0, notes: "" });
 
   const [selected, setSelected] = useState<Supplier | null>(null);
-  const [accountSummary, setAccountSummary] = useState<{ total_purchases: number; total_purchase_returns: number; total_paid: number; total_received: number; balance: number } | null>(null);
+  const [accountSummary, setAccountSummary] = useState<SupplierAccountSummary | null>(null);
   const [transactions, setTransactions] = useState<{ date: string; description: string; debit: number; credit: number; notes: string | null }[]>([]);
   const [showAccount, setShowAccount] = useState(false);
   const [accountTab, setAccountTab] = useState<"summary" | "detailed">("summary");
@@ -48,13 +48,13 @@ export function SuppliersPage() {
 
   const openNew = () => {
     setEditing(null);
-    setForm({ name: "", phone: "", address: "", credit_limit: 0, notes: "" });
+    setForm({ name: "", phone: "", address: "", credit_limit: 0, opening_balance: 0, notes: "" });
     setShowForm(true);
   };
 
   const openEdit = (s: Supplier) => {
     setEditing(s);
-    setForm({ name: s.name, phone: s.phone, address: s.address, credit_limit: s.credit_limit, notes: s.notes });
+    setForm({ name: s.name, phone: s.phone, address: s.address, credit_limit: s.credit_limit, opening_balance: s.opening_balance ?? 0, notes: s.notes });
     setShowForm(true);
   };
 
@@ -234,6 +234,10 @@ export function SuppliersPage() {
             <Field label={t("creditLimit")}>
               <input type="number" min={0} step="0.01" value={form.credit_limit ?? 0} onChange={(e) => setForm({ ...form, credit_limit: Number(e.target.value) })} />
             </Field>
+            <Field label={t("openingBalance")}>
+              <input type="number" step="0.01" value={form.opening_balance ?? 0} onChange={(e) => setForm({ ...form, opening_balance: Number(e.target.value) || 0 })} />
+              <small className="field-hint">{t("openingBalanceSupplierHint")}</small>
+            </Field>
             <Field label={t("notes")}>
               <input value={form.notes ?? ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
             </Field>
@@ -279,6 +283,12 @@ export function SuppliersPage() {
                   <div style={{ fontSize: 12, color: "#92400e" }}>{t("collectedAmounts")}</div>
                   <div style={{ fontSize: 18, fontWeight: 700, color: "#92400e" }}>{money(accountSummary.total_received)}</div>
                 </div>
+                {Math.abs(accountSummary.opening_balance ?? 0) > 0.0001 && (
+                  <div style={{ gridColumn: "1 / -1", padding: 10, borderRadius: 8, background: "#f8fafc", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", fontSize: 13 }}>
+                    <span>{t("openingBalance")}</span>
+                    <strong>{money(accountSummary.opening_balance ?? 0)}</strong>
+                  </div>
+                )}
                 <div style={{ gridColumn: "1 / -1", padding: 16, borderRadius: 10, background: accountSummary.balance > 0 ? "#fef2f2" : "#f0fdf4", border: "1px solid " + (accountSummary.balance > 0 ? "#fecaca" : "#bbf7d0"), textAlign: "center" }}>
                   <div style={{ fontSize: 13, color: accountSummary.balance > 0 ? "#991b1b" : "#065f46" }}>{t("currentBalance")}</div>
                   <div style={{ fontSize: 22, fontWeight: 700, color: accountSummary.balance > 0 ? "#991b1b" : "#065f46" }}>{money(accountSummary.balance)}</div>
@@ -302,7 +312,7 @@ export function SuppliersPage() {
                     {transactions.length === 0 && <tr><td colSpan={5} className="empty">{t("noTransactions")}</td></tr>}
                     {transactions.map((tx, i) => (
                       <tr key={i}>
-                        <td>{fmtDate(tx.date)}</td>
+                        <td>{tx.date ? fmtDate(tx.date) : "—"}</td>
                         <td className="strong">{tx.description}</td>
                         <td style={{ color: "#dc2626" }}>{tx.debit > 0 ? money(tx.debit) : "—"}</td>
                         <td style={{ color: "#16a34a" }}>{tx.credit > 0 ? money(tx.credit) : "—"}</td>

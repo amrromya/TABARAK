@@ -19,6 +19,8 @@ import type {
   NewCashMovement,
   NewCustomer,
   NewCustomerPayment,
+  OnlineUpdateInfo,
+  SupplierAccountSummary,
   NewEmployee,
   NewEmployeeShift,
   NewExpense,
@@ -122,7 +124,7 @@ export const api = {
     invoke<Supplier>("update_supplier", { id, input }),
   deleteSupplier: (id: number) => invoke<void>("delete_supplier", { id }),
   getSupplierAccount: (supplierId: number) =>
-    invoke<{ supplier_id: number; total_purchases: number; total_purchase_returns: number; total_paid: number; total_received: number; balance: number }>("get_supplier_account", { supplierId }),
+    invoke<SupplierAccountSummary>("get_supplier_account", { supplierId }),
   getSupplierTransactions: (supplierId: number) =>
     invoke<{ date: string; description: string; debit: number; credit: number; notes: string | null }[]>("get_supplier_transactions", { supplierId }),
 
@@ -426,7 +428,7 @@ export const api = {
 
   // التحديث الأونلاين
   checkOnlineUpdate: () =>
-    invoke<{ has_update: boolean; latest_version: string; current_version: string; download_url: string; file_name: string; body: string; published_at: string }>("check_online_update"),
+    invoke<OnlineUpdateInfo>("check_online_update"),
   downloadOnlineUpdate: (url: string, fileName: string) =>
     invoke<string>("download_online_update", { url, fileName }),
   applyOnlineUpdate: (filePath: string) =>

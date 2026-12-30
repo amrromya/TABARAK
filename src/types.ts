@@ -42,6 +42,7 @@ export interface Supplier {
   address: string | null;
   credit_limit: number;
   notes: string | null;
+  opening_balance: number;
   balance: number;
 }
 
@@ -52,6 +53,7 @@ export interface Customer {
   notes: string | null;
   balance: number;
   customer_type: string;
+  opening_balance: number;
 }
 
 export interface CustomerPayment {
@@ -523,6 +525,7 @@ export interface NewSupplier {
   phone?: string | null;
   address?: string | null;
   credit_limit?: number | null;
+  opening_balance?: number | null;
   notes?: string | null;
 }
 
@@ -531,6 +534,27 @@ export interface NewCustomer {
   phone?: string | null;
   notes?: string | null;
   customer_type?: string | null;
+  opening_balance?: number | null;
+}
+
+export interface SupplierAccountSummary {
+  supplier_id: number;
+  opening_balance: number;
+  total_purchases: number;
+  total_purchase_returns: number;
+  total_paid: number;
+  total_received: number;
+  balance: number;
+}
+
+export interface OnlineUpdateInfo {
+  has_update: boolean;
+  latest_version: string;
+  current_version: string;
+  download_url: string;
+  file_name: string;
+  body: string;
+  published_at: string;
 }
 
 export interface NewCustomerPayment {

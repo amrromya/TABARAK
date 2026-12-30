@@ -777,7 +777,7 @@ pub fn get_product_movements(
 pub fn list_suppliers(state: State<AppState>) -> Result<Vec<Supplier>, String> {
     let conn = get_db(&state)?;
     let mut stmt = conn
-        .prepare("SELECT s.id, s.name, s.phone, s.address, s.credit_limit, s.notes,
+        .prepare("SELECT s.id, s.name, s.phone, s.address, s.credit_limit, s.notes, COALESCE(s.opening_balance, 0),
             COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id AND (deleted_at IS NULL OR deleted_at = '')), 0)
             - COALESCE((SELECT SUM(total) FROM purchase_returns WHERE supplier_id = s.id), 0)
             - COALESCE((SELECT SUM(amount) FROM receipt_vouchers WHERE source_type = 'supplier' AND source_id = s.id), 0)
@@ -793,11 +793,26 @@ pub fn list_suppliers(state: State<AppState>) -> Result<Vec<Supplier>, String> {
                 address: r.get(3)?,
                 credit_limit: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
                 notes: r.get(5)?,
-                balance: r.get(6)?,
+                opening_balance: r.get(6)?,
+                balance: r.get(7)?,
             })
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn supplier_balance(conn: &Connection, id: i64) -> Result<f64, String> {
+    conn.query_row(
+        "SELECT COALESCE(s.opening_balance, 0)
+            + COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id = s.id AND (deleted_at IS NULL OR deleted_at = '')), 0)
+            - COALESCE((SELECT SUM(total) FROM purchase_returns WHERE supplier_id = s.id), 0)
+            - COALESCE((SELECT SUM(amount) FROM receipt_vouchers WHERE source_type = 'supplier' AND source_id = s.id), 0)
+            + COALESCE((SELECT SUM(amount) FROM payment_vouchers WHERE dest_type = 'supplier' AND dest_id = s.id), 0)
+         FROM suppliers s WHERE s.id = ?1",
+        params![id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -806,9 +821,10 @@ pub fn create_supplier(state: State<AppState>, input: NewSupplier) -> Result<Sup
     if input.name.trim().is_empty() {
         return Err("اسم المورد مطلوب".into());
     }
+    let opening = crate::utils::money(input.opening_balance.unwrap_or(0.0));
     conn.execute(
-        "INSERT INTO suppliers (name, phone, address, credit_limit, notes) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![input.name.trim(), input.phone, input.address, input.credit_limit.unwrap_or(0.0), input.notes],
+        "INSERT INTO suppliers (name, phone, address, credit_limit, opening_balance, notes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![input.name.trim(), input.phone, input.address, input.credit_limit.unwrap_or(0.0), opening, input.notes],
     )
     .map_err(|e| e.to_string())?;
     let id = conn.last_insert_rowid();
@@ -820,7 +836,8 @@ pub fn create_supplier(state: State<AppState>, input: NewSupplier) -> Result<Sup
         address: input.address,
         credit_limit: input.credit_limit.unwrap_or(0.0),
         notes: input.notes,
-        balance: 0.0,
+        opening_balance: opening,
+        balance: opening,
     })
 }
 
@@ -830,9 +847,10 @@ pub fn update_supplier(state: State<AppState>, id: i64, input: NewSupplier) -> R
     if input.name.trim().is_empty() {
         return Err("اسم المورد مطلوب".into());
     }
+    let opening = crate::utils::money(input.opening_balance.unwrap_or(0.0));
     conn.execute(
-        "UPDATE suppliers SET name = ?1, phone = ?2, address = ?3, credit_limit = ?4, notes = ?5 WHERE id = ?6",
-        params![input.name.trim(), input.phone, input.address, input.credit_limit.unwrap_or(0.0), input.notes, id],
+        "UPDATE suppliers SET name = ?1, phone = ?2, address = ?3, credit_limit = ?4, opening_balance = ?5, notes = ?6 WHERE id = ?7",
+        params![input.name.trim(), input.phone, input.address, input.credit_limit.unwrap_or(0.0), opening, input.notes, id],
     )
     .map_err(|e| e.to_string())?;
     add_system_audit_log(&conn, "update", "supplier", Some(id), Some(&input.name), Some("تم تعديل بيانات المورد"));
@@ -843,7 +861,8 @@ pub fn update_supplier(state: State<AppState>, id: i64, input: NewSupplier) -> R
         address: input.address,
         credit_limit: input.credit_limit.unwrap_or(0.0),
         notes: input.notes,
-        balance: 0.0,
+        opening_balance: opening,
+        balance: supplier_balance(&conn, id)?,
     })
 }
 
@@ -892,10 +911,19 @@ pub fn get_supplier_account(state: State<AppState>, supplier_id: i64) -> Result<
         )
         .map_err(|e| e.to_string())?;
 
-    let balance = total_purchases - total_purchase_returns - total_paid + total_received;
+    let opening_balance: f64 = conn
+        .query_row(
+            "SELECT COALESCE(opening_balance, 0) FROM suppliers WHERE id = ?1",
+            params![supplier_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+
+    let balance = opening_balance + total_purchases - total_purchase_returns - total_paid + total_received;
 
     Ok(SupplierAccountSummary {
         supplier_id,
+        opening_balance,
         total_purchases,
         total_purchase_returns,
         total_paid,
@@ -907,6 +935,7 @@ pub fn get_supplier_account(state: State<AppState>, supplier_id: i64) -> Result<
 #[derive(serde::Serialize)]
 pub struct SupplierAccountSummary {
     pub supplier_id: i64,
+    pub opening_balance: f64,
     pub total_purchases: f64,
     pub total_purchase_returns: f64,
     pub total_paid: f64,
@@ -918,6 +947,24 @@ pub struct SupplierAccountSummary {
 pub fn get_supplier_transactions(state: State<AppState>, supplier_id: i64) -> Result<Vec<SupplierTransaction>, String> {
     let conn = get_db(&state)?;
     let mut txns: Vec<SupplierTransaction> = Vec::new();
+
+    // رصيد أول المدة (عند نقل البيانات من برنامج قديم)
+    let opening_balance: f64 = conn
+        .query_row(
+            "SELECT COALESCE(opening_balance, 0) FROM suppliers WHERE id = ?1",
+            params![supplier_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    if opening_balance.abs() > 0.0001 {
+        txns.push(SupplierTransaction {
+            date: "".to_string(),
+            description: "رصيد أول المدة".to_string(),
+            debit: if opening_balance > 0.0 { opening_balance } else { 0.0 },
+            credit: if opening_balance < 0.0 { -opening_balance } else { 0.0 },
+            notes: None,
+        });
+    }
 
     // المشتريات
     {
@@ -987,7 +1034,11 @@ pub fn get_supplier_transactions(state: State<AppState>, supplier_id: i64) -> Re
         for r in rows { if let Ok(t) = r { txns.push(t); } }
     }
 
-    txns.sort_by(|a, b| b.date.cmp(&a.date));
+    txns.sort_by(|a, b| match (a.date.is_empty(), b.date.is_empty()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => b.date.cmp(&a.date),
+    });
     Ok(txns)
 }
 
@@ -1004,14 +1055,16 @@ pub struct SupplierTransaction {
 
 fn customer_balance_sql() -> &'static str {
     "SELECT c.id, c.name, c.phone, c.notes,
-        (SELECT COALESCE(SUM(net_total),0) FROM sales
-         WHERE customer_id = c.id AND payment_method = 'credit'
-           AND (deleted_at IS NULL OR deleted_at = ''))
+        COALESCE(c.opening_balance, 0)
+        + (SELECT COALESCE(SUM(net_total),0) FROM sales
+           WHERE customer_id = c.id AND payment_method = 'credit'
+             AND (deleted_at IS NULL OR deleted_at = ''))
         - (SELECT COALESCE(SUM(total),0) FROM sale_returns
            WHERE customer_id = c.id AND payment_method = 'credit')
         - (SELECT COALESCE(SUM(amount),0) FROM customer_payments
            WHERE customer_id = c.id),
-        c.customer_type
+        c.customer_type,
+        COALESCE(c.opening_balance, 0)
      FROM customers c"
 }
 
@@ -1029,6 +1082,7 @@ pub fn list_customers(state: State<AppState>) -> Result<Vec<Customer>, String> {
                 notes: r.get(3)?,
                 balance: r.get(4)?,
                 customer_type: r.get(5)?,
+                opening_balance: r.get(6)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1042,21 +1096,15 @@ pub fn create_customer(state: State<AppState>, input: NewCustomer) -> Result<Cus
         return Err("اسم العميل مطلوب".into());
     }
     let ctype = input.customer_type.as_deref().unwrap_or("regular");
+    let opening = crate::utils::money(input.opening_balance.unwrap_or(0.0));
     conn.execute(
-        "INSERT INTO customers (name, phone, notes, customer_type) VALUES (?1, ?2, ?3, ?4)",
-        params![input.name.trim(), input.phone, input.notes, ctype],
+        "INSERT INTO customers (name, phone, notes, customer_type, opening_balance) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![input.name.trim(), input.phone, input.notes, ctype, opening],
     )
     .map_err(|e| e.to_string())?;
     let id = conn.last_insert_rowid();
     add_system_audit_log(&conn, "create", "customer", Some(id), Some(&input.name), Some("تم إنشاء عميل جديد"));
-    Ok(Customer {
-        id,
-        name: input.name.trim().to_string(),
-        phone: input.phone,
-        notes: input.notes,
-        balance: 0.0,
-        customer_type: ctype.to_string(),
-    })
+    get_customer(&conn, id)
 }
 
 #[tauri::command]
@@ -1067,8 +1115,15 @@ pub fn update_customer(
 ) -> Result<Customer, String> {
     let conn = get_db(&state)?;
     conn.execute(
-        "UPDATE customers SET name=?1, phone=?2, notes=?3, customer_type=?4 WHERE id=?5",
-        params![input.name.trim(), input.phone, input.notes, input.customer_type.as_deref().unwrap_or("regular"), id],
+        "UPDATE customers SET name=?1, phone=?2, notes=?3, customer_type=?4, opening_balance=?5 WHERE id=?6",
+        params![
+            input.name.trim(),
+            input.phone,
+            input.notes,
+            input.customer_type.as_deref().unwrap_or("regular"),
+            crate::utils::money(input.opening_balance.unwrap_or(0.0)),
+            id
+        ],
     )
     .map_err(|e| e.to_string())?;
     add_system_audit_log(&conn, "update", "customer", Some(id), Some(&input.name), Some("تم تعديل بيانات العميل"));
@@ -1094,6 +1149,7 @@ fn get_customer(conn: &Connection, id: i64) -> Result<Customer, String> {
             notes: r.get(3)?,
             balance: r.get(4)?,
             customer_type: r.get(5)?,
+            opening_balance: r.get(6)?,
         })
     })
     .map_err(|e| e.to_string())
@@ -4446,6 +4502,7 @@ pub fn import_backup(state: State<AppState>, path: String) -> Result<(), String>
     fs::copy(&src, &db_path).map_err(|e| e.to_string())?;
     let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
     crate::utils::register_db_functions(&conn)?;
+    crate::db::migrate(&conn)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
     *guard = conn;
@@ -4547,8 +4604,9 @@ pub fn get_dashboard(state: State<AppState>) -> Result<Dashboard, String> {
 
     let total_debts: f64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(s.net_total),0) - (SELECT COALESCE(SUM(amount),0) FROM customer_payments)
-             FROM sales s WHERE s.payment_method = 'credit'",
+            "SELECT (SELECT COALESCE(SUM(opening_balance),0) FROM customers)
+                   + (SELECT COALESCE(SUM(s.net_total),0) FROM sales s WHERE s.payment_method = 'credit')
+                   - (SELECT COALESCE(SUM(amount),0) FROM customer_payments)",
             [],
             |r| r.get(0),
         )
@@ -5580,43 +5638,82 @@ pub fn get_app_version() -> Result<String, String> {
     Ok(env!("CARGO_PKG_VERSION").to_string())
 }
 
-#[tauri::command]
-pub fn install_update(file_path: String) -> Result<String, String> {
+/// تشغيل المُثبّت بصمت بعد خروج التطبيق، ثم إعادة فتح البرنامج تلقائياً
+fn spawn_silent_installer_with_relaunch(installer_path: &str) -> Result<String, String> {
     use std::process::Command;
 
-    let path = std::path::Path::new(&file_path);
+    let path = std::path::Path::new(installer_path);
     if !path.exists() {
         return Err("الملف غير موجود".into());
     }
-
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-
     if ext != "msi" && ext != "exe" {
         return Err("صيغة الملف غير مدعومة - يُقبل فقط .msi أو .exe".into());
     }
 
-    if ext == "msi" {
-        Command::new("msiexec")
-            .args(["/i", &file_path, "/qn", "/norestart"])
-            .spawn()
-            .map_err(|e| format!("فشل تشغيل المُثبّت: {e}"))?;
-    } else {
-        Command::new(&file_path)
-            .args(["/S", "/silent", "/quiet"])
-            .spawn()
-            .map_err(|e| format!("فشل تشغيل المُثبّت: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("فشل تحديد مسار البرنامج: {e}"))?;
+    let pid = std::process::id();
+    let script_path = std::env::temp_dir().join(format!("tabarak_update_{}.ps1", uuid::Uuid::new_v4()));
+    let script = r#"param([int]$AppPid, [string]$Installer, [string]$Exe, [string]$Ext)
+$ErrorActionPreference = 'SilentlyContinue'
+while (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 400 }
+Start-Sleep -Milliseconds 800
+if ($Ext -eq 'msi') {
+    Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ('"' + $Installer + '"'), '/qn', '/norestart') -Wait
+} else {
+    Start-Process -FilePath $Installer -ArgumentList @('/S', '/silent', '/quiet') -Wait
+}
+Start-Sleep -Seconds 3
+if (Test-Path -LiteralPath $Exe) {
+    Start-Process -FilePath $Exe
+}
+"#;
+    fs::write(&script_path, script).map_err(|e| format!("فشل تجهيز التحديث: {e}"))?;
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+    ])
+    .arg(&script_path)
+    .args([
+        "-AppPid",
+        &pid.to_string(),
+        "-Installer",
+        installer_path,
+        "-Exe",
+        &exe.to_string_lossy(),
+        "-Ext",
+        &ext,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd.spawn().map_err(|e| format!("فشل تشغيل المُثبّت: {e}"))?;
 
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_secs(2));
         std::process::exit(0);
     });
 
-    Ok("جاري التحديث...".into())
+    Ok("جاري التحديث... سيُعاد تشغيل البرنامج تلقائياً".into())
+}
+
+#[tauri::command]
+pub fn install_update(file_path: String) -> Result<String, String> {
+    spawn_silent_installer_with_relaunch(&file_path)
 }
 
 #[derive(serde::Serialize)]
@@ -5637,7 +5734,10 @@ pub async fn check_online_update() -> Result<OnlineUpdateInfo, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
 
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
     let resp = client
         .get(&url)
         .header("User-Agent", "tabarak-updater")
@@ -5733,39 +5833,7 @@ pub async fn download_online_update(app: tauri::AppHandle, url: String, file_nam
 
 #[tauri::command]
 pub fn apply_online_update(file_path: String) -> Result<String, String> {
-    use std::process::Command;
-
-    let path = std::path::Path::new(&file_path);
-    if !path.exists() {
-        return Err("الملف غير موجود".into());
-    }
-
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    if ext == "msi" {
-        Command::new("msiexec")
-            .args(["/i", &file_path, "/qn", "/norestart"])
-            .spawn()
-            .map_err(|e| format!("فشل تشغيل المُثبّت: {e}"))?;
-    } else if ext == "exe" {
-        Command::new(&file_path)
-            .args(["/S", "/silent", "/quiet"])
-            .spawn()
-            .map_err(|e| format!("فشل تشغيل المُثبّت: {e}"))?;
-    } else {
-        return Err("صيغة غير مدعومة".into());
-    }
-
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        std::process::exit(0);
-    });
-
-    Ok("جاري التحديث... سيُعاد تشغيل البرنامج".into())
+    spawn_silent_installer_with_relaunch(&file_path)
 }
 
 fn compare_versions(latest: &str, current: &str) -> bool {
@@ -7471,5 +7539,40 @@ mod backup_search_tests {
         assert_eq!(query_sql("ألبان"), vec![1]); // category name of product 1
         assert!(query_sql("غير موجود").is_empty());
         assert_eq!(query_sql("").len(), 3);
+    }
+
+    #[test]
+    fn opening_balance_is_included_in_customer_and_supplier_balances() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (name, opening_balance) VALUES ('عميل قديم', 500);
+             INSERT INTO suppliers (name, opening_balance) VALUES ('مورد قديم', -100);
+             INSERT INTO sales (invoice_no, date, total, net_total, customer_id, payment_method)
+               VALUES ('INV-1', '2026-01-01', 300, 300, 1, 'credit');
+             INSERT INTO customer_payments (customer_id, date, amount) VALUES (1, '2026-01-02', 200);
+             INSERT INTO purchases (date, total, supplier_id) VALUES ('2026-01-03', 400, 1);
+             INSERT INTO receipt_vouchers (voucher_no, date, amount, source_type, source_id, source_name)
+               VALUES ('RV-1', '2026-01-04', 50, 'supplier', 1, 'مورد قديم');",
+        )
+        .unwrap();
+
+        let sql = format!("{} WHERE c.id = 1", customer_balance_sql());
+        let customer_balance: f64 = conn.query_row(&sql, [], |r| r.get(4)).unwrap();
+        assert_eq!(customer_balance, 600.0); // 500 افتتاحي + 300 آجل - 200 تحصيل
+
+        let supplier_bal = supplier_balance(&conn, 1).unwrap();
+        assert_eq!(supplier_bal, 250.0); // -100 افتتاحي + 400 مشتريات - 50 سند قبض
+
+        let dashboard_debts: f64 = conn
+            .query_row(
+                "SELECT (SELECT COALESCE(SUM(opening_balance),0) FROM customers)
+                       + (SELECT COALESCE(SUM(s.net_total),0) FROM sales s WHERE s.payment_method = 'credit')
+                       - (SELECT COALESCE(SUM(amount),0) FROM customer_payments)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dashboard_debts, 600.0);
     }
 }

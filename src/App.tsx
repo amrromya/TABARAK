@@ -28,6 +28,7 @@ import { CustomerTurns } from "./pages/CustomerTurns";
 import { SplashScreen } from "./components/SplashScreen";
 import { AutoLogin } from "./components/AutoLogin";
 import { LoginScreen } from "./components/LoginScreen";
+import { UpdatePrompt } from "./components/UpdatePrompt";
 import { MaintenanceDashboard } from "./pages/maintenance/MaintenanceDashboard";
 import { ServiceOrders } from "./pages/maintenance/ServiceOrders";
 import { NewServiceOrder } from "./pages/maintenance/NewServiceOrder";
@@ -44,7 +45,7 @@ import { SuppliersPage } from "./pages/SuppliersPage";
 import { CashRegister } from "./pages/CashRegister";
 import { Activation } from "./pages/Activation";
 import AuditLog from "./pages/AuditLog";
-import type { Account } from "./types";
+import type { Account, OnlineUpdateInfo } from "./types";
 import { api } from "./api";
 
 type NavSection = "main" | "ops" | "resources" | "admin";
@@ -521,6 +522,8 @@ function App() {
   const [account, setAccount] = useState<Account | null>(null);
   const [licenseState, setLicenseState] = useState<"loading" | "active" | "expired" | "none">("loading");
   const expiryDateRef = useRef<Date | null>(null);
+  const [updatePrompt, setUpdatePrompt] = useState<OnlineUpdateInfo | null>(null);
+  const updateCheckedRef = useRef(false);
 
   // Initialize theme and language
   const [theme, toggleTheme] = useTheme();
@@ -599,6 +602,17 @@ function App() {
   const handleLogin = (acc: Account) => {
     setAccount(acc);
     setAuthenticated(true);
+    // فحص التحديث مرة واحدة بعد الدخول (النافذة الرئيسية فقط) — بدون إزعاج عند عدم الاتصال
+    if (!isPopup && !updateCheckedRef.current) {
+      updateCheckedRef.current = true;
+      api.checkOnlineUpdate()
+        .then((info) => {
+          if (info.has_update && info.download_url && info.file_name) {
+            setUpdatePrompt(info);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   // الشاشة تستمر لمدة كاملة (3.1 ثانية) وحتى اكتمال فحص الترخيص
@@ -686,6 +700,9 @@ function App() {
       <ToastProvider>
         <Shell account={account} theme={theme} toggleTheme={toggleTheme} />
       </ToastProvider>
+      {!isPopup && updatePrompt && (
+        <UpdatePrompt info={updatePrompt} onDismiss={() => setUpdatePrompt(null)} />
+      )}
     </ErrorBoundary>
   );
 }

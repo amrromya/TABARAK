@@ -69,6 +69,8 @@ pub struct Supplier {
     pub address: Option<String>,
     pub credit_limit: f64,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub opening_balance: f64,
     pub balance: f64,
 }
 
@@ -78,6 +80,8 @@ pub struct Customer {
     pub name: String,
     pub phone: Option<String>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub opening_balance: f64,
     pub balance: f64,
     pub customer_type: String,
 }
@@ -406,6 +410,8 @@ pub struct NewSupplier {
     pub phone: Option<String>,
     pub address: Option<String>,
     pub credit_limit: Option<f64>,
+    #[serde(default)]
+    pub opening_balance: Option<f64>,
     pub notes: Option<String>,
 }
 
@@ -493,6 +499,8 @@ pub struct NewCustomer {
     pub phone: Option<String>,
     pub notes: Option<String>,
     pub customer_type: Option<String>,
+    #[serde(default)]
+    pub opening_balance: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

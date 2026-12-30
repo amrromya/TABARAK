@@ -34,7 +34,7 @@ type StatementMode = "summary" | "detailed" | null;
 interface StatementEntry {
   id: string;
   date: string;
-  type: "sale" | "payment";
+  type: "sale" | "payment" | "opening";
   reference: string;
   description: string;
   debit: number;
@@ -61,6 +61,7 @@ export function Customers({
     phone: "",
     notes: "",
     customer_type: "regular",
+    opening_balance: 0,
   });
 
   const [paying, setPaying] = useState<Customer | null>(null);
@@ -299,6 +300,19 @@ export function Customers({
 
   const detailedEntries = useMemo<StatementEntry[]>(() => {
     const entries: StatementEntry[] = [];
+    const opening = statementCustomer?.opening_balance ?? 0;
+    if (Math.abs(opening) > 0.0001) {
+      entries.push({
+        id: "opening-balance",
+        date: "",
+        type: "opening",
+        reference: t("openingBalance"),
+        description: t("openingBalanceCustomerHint"),
+        debit: opening > 0 ? opening : 0,
+        credit: opening < 0 ? -opening : 0,
+        balance: 0,
+      });
+    }
 
     filteredSales.forEach((s) => {
       entries.push({
@@ -330,6 +344,8 @@ export function Customers({
     });
 
     entries.sort((a, b) => {
+      if (a.type === "opening") return -1;
+      if (b.type === "opening") return 1;
       if (a.date !== b.date) return a.date.localeCompare(b.date);
       if (a.type === "sale" && b.type === "payment") return -1;
       if (a.type === "payment" && b.type === "sale") return 1;
@@ -343,7 +359,7 @@ export function Customers({
     });
 
     return entries;
-  }, [filteredSales, filteredPayments]);
+  }, [filteredSales, filteredPayments, statementCustomer, t]);
 
   const totalsFiltered = useMemo(() => {
     const debit = detailedEntries.reduce((s, e) => s + e.debit, 0);
@@ -369,7 +385,7 @@ export function Customers({
             className="btn primary"
             onClick={() => {
               setEditing(null);
-              setForm({ name: "", phone: "", notes: "", customer_type: "regular" });
+              setForm({ name: "", phone: "", notes: "", customer_type: "regular", opening_balance: 0 });
               setShowForm(true);
             }}
           >
@@ -568,6 +584,7 @@ export function Customers({
                         phone: c.phone ?? "",
                         notes: c.notes ?? "",
                         customer_type: c.customer_type || "regular",
+                        opening_balance: c.opening_balance ?? 0,
                       });
                       setShowForm(true);
                     }}
@@ -615,6 +632,15 @@ export function Customers({
                 <option value="wholesale">جملة</option>
                 <option value="merchant">تاجر</option>
               </select>
+            </Field>
+            <Field label={t("openingBalance")}>
+              <input
+                type="number"
+                step="0.01"
+                value={form.opening_balance ?? 0}
+                onChange={(e) => setForm({ ...form, opening_balance: Number(e.target.value) || 0 })}
+              />
+              <small className="field-hint">{t("openingBalanceCustomerHint")}</small>
             </Field>
             <Field label={t("notes")}>
               <input
@@ -1131,21 +1157,29 @@ export function Customers({
                   const rowClass =
                     e.type === "sale"
                       ? "stmt-row-sale"
-                      : "stmt-row-payment";
+                      : e.type === "opening"
+                        ? "stmt-row-opening"
+                        : "stmt-row-payment";
                   return (
                     <React.Fragment key={e.id}>
                       <tr className={`${rowClass}`}>
                         <td className="text-center">{idx + 1}</td>
-                        <td className="nowrap">{fmtDate(e.date)}</td>
+                        <td className="nowrap">{e.date ? fmtDate(e.date) : "—"}</td>
                         <td>
                           <span
                             className={`stmt-type-badge ${
                               e.type === "sale"
                                 ? "type-sale"
-                                : "type-payment"
+                                : e.type === "opening"
+                                  ? "type-opening"
+                                  : "type-payment"
                             }`}
                           >
-                            {e.type === "sale" ? t("saleTypeLabel") : t("paymentTypeLabel")}
+                            {e.type === "sale"
+                              ? t("saleTypeLabel")
+                              : e.type === "opening"
+                                ? t("openingBalance")
+                                : t("paymentTypeLabel")}
                           </span>
                         </td>
                         <td>

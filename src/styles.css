@@ -11435,3 +11435,49 @@ input[type="datetime-local"] {
 .expiry-soon { background: #fffbeb; color: #b45309; border-color: #fde68a; }
 .expiry-expired { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
 .inv-table th { white-space: nowrap; }
+
+/* Opening balance hint in customer / supplier forms */
+.field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #64748b;
+  font-weight: 500;
+}
+.stmt-row-opening { background: #f8fafc; }
+.stmt-type-badge.type-opening,
+.type-opening { background: #e0e7ff; color: #3730a3; }
+
+/* Login update prompt */
+.update-prompt { display: flex; flex-direction: column; gap: 14px; }
+.update-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  font-size: 14px;
+}
+.update-version-current { color: #475569; }
+.update-version-arrow { color: #94a3b8; font-size: 18px; }
+.update-version-new { color: #1d4ed8; }
+.update-notes {
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  max-height: 180px;
+  overflow-y: auto;
+  background: #fff;
+}
+.update-notes-title { font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 6px; }
+.update-notes-body { font-size: 13px; line-height: 1.7; color: #475569; white-space: pre-wrap; }
+.update-reopen-note { margin: 0; font-size: 12px; color: #64748b; text-align: center; }
+.update-progress-text { font-size: 13px; font-weight: 700; color: #1d4ed8; margin-bottom: 8px; text-align: center; }
+.update-progress-track { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+.update-progress-fill { height: 100%; background: linear-gradient(90deg, #2563eb, #3b82f6); transition: width .2s ease; }
+.update-error { padding: 10px 12px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 12px; }
+.update-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 4px; }

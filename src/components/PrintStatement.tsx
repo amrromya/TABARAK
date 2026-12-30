@@ -47,7 +47,7 @@ function collectScopedCss(keys: string[]): string {
 interface StatementEntry {
   id: string;
   date: string;
-  type: "sale" | "payment";
+  type: "sale" | "payment" | "opening";
   reference: string;
   description: string;
   debit: number;
@@ -99,6 +99,19 @@ export function PrintStatement({
   });
 
   const detailedEntries: StatementEntry[] = [];
+  const opening = customer.opening_balance ?? 0;
+  if (Math.abs(opening) > 0.0001) {
+    detailedEntries.push({
+      id: "opening-balance",
+      date: "",
+      type: "opening",
+      reference: "رصيد أول المدة",
+      description: "نقل رصيد من البرنامج السابق",
+      debit: opening > 0 ? opening : 0,
+      credit: opening < 0 ? -opening : 0,
+      balance: 0,
+    });
+  }
   filteredSales.forEach((s) => {
     detailedEntries.push({
       id: `sale-${s.id}`,
@@ -130,6 +143,8 @@ export function PrintStatement({
     });
   });
   detailedEntries.sort((a, b) => {
+    if (a.type === "opening") return -1;
+    if (b.type === "opening") return 1;
     if (a.date !== b.date) return a.date.localeCompare(b.date);
     if (a.type === "sale" && b.type === "payment") return -1;
     if (a.type === "payment" && b.type === "sale") return 1;
@@ -480,14 +495,22 @@ ${css}
                   <React.Fragment key={e.id}>
                     <tr>
                       <td className="text-center">{idx + 1}</td>
-                      <td>{fmtDate(e.date)}</td>
+                      <td>{e.date ? fmtDate(e.date) : "—"}</td>
                       <td>
                         <span
                           className={`stmt-type-badge ${
-                            e.type === "sale" ? "type-sale" : "type-payment"
+                            e.type === "sale"
+                              ? "type-sale"
+                              : e.type === "opening"
+                                ? "type-opening"
+                                : "type-payment"
                           }`}
                         >
-                          {e.type === "sale" ? "🧾 مبيعات" : "💰 تحصيل"}
+                          {e.type === "sale"
+                            ? "🧾 مبيعات"
+                            : e.type === "opening"
+                              ? "📌 رصيد أول المدة"
+                              : "💰 تحصيل"}
                         </span>
                       </td>
                       <td>

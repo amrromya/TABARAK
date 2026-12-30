@@ -71,6 +71,10 @@ pub fn add_sync_columns(conn: &Connection) -> Result<(), String> {
         ensure_column(conn, table, "sync_status", "TEXT")?;
     }
     
+    // أعمدة الرصيد الافتتاحي (لنقل البيانات من برنامج قديم)
+    ensure_column(conn, "customers", "opening_balance", "REAL DEFAULT 0")?;
+    ensure_column(conn, "suppliers", "opening_balance", "REAL DEFAULT 0")?;
+
     // Set defaults for rows that don't have values yet
     for table in SYNC_TABLES {
         let _ = conn.execute_batch(&format!(

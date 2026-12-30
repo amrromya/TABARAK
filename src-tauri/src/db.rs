@@ -16,7 +16,7 @@ pub fn init_db(app: &App) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn migrate(conn: &Connection) -> Result<(), String> {
+pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;
@@ -53,6 +53,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             phone TEXT,
             address TEXT,
             credit_limit REAL DEFAULT 0,
+            opening_balance REAL NOT NULL DEFAULT 0,
             notes TEXT,
             created_at TEXT DEFAULT (datetime('now','localtime'))
         );
@@ -62,6 +63,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             name TEXT NOT NULL,
             phone TEXT,
             notes TEXT,
+            opening_balance REAL NOT NULL DEFAULT 0,
             created_at TEXT DEFAULT (datetime('now','localtime'))
         );
 
@@ -407,6 +409,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     ensure_column(conn, "customers", "customer_type", "TEXT NOT NULL DEFAULT 'regular'")?;
     ensure_column(conn, "products", "product_type", "TEXT NOT NULL DEFAULT 'inventory'")?;
     ensure_column(conn, "products", "expiry_date", "TEXT")?;
+    ensure_column(conn, "customers", "opening_balance", "REAL NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "suppliers", "opening_balance", "REAL NOT NULL DEFAULT 0")?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS product_units (
